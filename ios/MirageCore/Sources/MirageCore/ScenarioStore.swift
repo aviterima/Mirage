@@ -41,6 +41,18 @@ public actor ScenarioStore {
         return items
     }
 
+    /// Match the exact row the user saw. Older Android backups may have repeated or empty IDs.
+    public func revise(at index: Int, expected: SavedScenario, replacement: SavedScenario?) throws -> [SavedScenario] {
+        var items = try load()
+        guard items.indices.contains(index), items[index] == expected else {
+            throw BackupError.invalid("The saved item changed. Open it again and retry.")
+        }
+        if let replacement { items[index] = replacement }
+        else { items.remove(at: index) }
+        try save(items)
+        return items
+    }
+
     @discardableResult
     public func importBackup(_ data: Data) throws -> [SavedScenario] {
         let items = try BackupCodec.decode(data)

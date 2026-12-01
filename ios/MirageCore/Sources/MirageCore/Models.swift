@@ -1,6 +1,6 @@
 import Foundation
 
-public struct Coordinate: Equatable, Sendable {
+public struct Coordinate: Equatable, Sendable, Codable {
     public var lat: Double
     public var lng: Double
     public init(lat: Double, lng: Double) { self.lat = lat; self.lng = lng }
@@ -9,21 +9,21 @@ public struct Coordinate: Equatable, Sendable {
     }
 }
 
-public enum TravelMode: String, CaseIterable, Sendable {
+public enum TravelMode: String, CaseIterable, Sendable, Codable {
     case drive = "DRIVE", bike = "BIKE", walk = "WALK", transit = "TRANSIT", fly = "FLY"
 }
-public enum Realism: String, CaseIterable, Sendable {
+public enum Realism: String, CaseIterable, Sendable, Codable {
     case constant = "CONSTANT", realistic = "REALISTIC", busy = "BUSY"
 }
-public enum ScenarioKind: String, Sendable {
+public enum ScenarioKind: String, Sendable, Codable {
     case place = "SNAP", route = "ROUTE", itinerary = "ITINERARY"
 }
-public enum ArrivalActivity: String, Sendable {
+public enum ArrivalActivity: String, Sendable, Codable {
     case building = "BUILDING", table = "TABLE", office = "OFFICE", conference = "CONFERENCE"
     case outdoor = "OUTDOOR", parked = "PARKED", trailhead = "TRAILHEAD"
 }
 
-public struct RouteSegment: Equatable, Sendable {
+public struct RouteSegment: Equatable, Sendable, Codable {
     public var points: [Coordinate]
     public var distance: Double
     public var seconds: Double
@@ -37,10 +37,12 @@ public struct RouteSegment: Equatable, Sendable {
 }
 
 /// Android's exact-geometry archive. It intentionally does not archive live transit schedules.
-public struct ArchivedRoute: Equatable, Sendable {
+public struct ArchivedRoute: Equatable, Sendable, Codable {
     public var points: [Coordinate]
     public var distance: Double
     public var seconds: Double
+    /// Transient motion for this calculation. Android backups intentionally omit live timetables.
+    public var motion: TravelMotion? = nil
     public var fetched: Int64
     public var segments: [RouteSegment]
     public init(points: [Coordinate], distance: Double, seconds: Double,
@@ -50,7 +52,7 @@ public struct ArchivedRoute: Equatable, Sendable {
     }
 }
 
-public struct SavedStop: Equatable, Sendable {
+public struct SavedStop: Equatable, Sendable, Codable {
     public var name: String
     public var point: Coordinate
     public var dwellMinutes: Int
@@ -84,7 +86,7 @@ public struct SavedStop: Equatable, Sendable {
 }
 
 /// A named template, not a live playback checkpoint. Millisecond dates use Android's Unix epoch.
-public struct SavedScenario: Equatable, Sendable {
+public struct SavedScenario: Equatable, Sendable, Codable {
     public var id: String
     public var name: String
     public var kind: ScenarioKind
