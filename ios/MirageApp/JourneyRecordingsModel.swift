@@ -34,6 +34,7 @@ final class JourneyRecordingsModel: ObservableObject {
     }
 
     func start(_ kind: JourneySource) {
+        InteractionReport.shared.event(.recording, .request)
         guard !recording, let store else { return }
         source = kind; busy = true; generation &+= 1
         let token = generation
@@ -85,6 +86,7 @@ final class JourneyRecordingsModel: ObservableObject {
     }
 
     func finish() {
+        InteractionReport.shared.event(.recording, .stop)
         guard source != nil, let store else { return }
         let wasReal = source == .real
         source = nil; busy = true

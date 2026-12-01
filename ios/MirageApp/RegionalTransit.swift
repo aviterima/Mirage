@@ -60,6 +60,24 @@ actor RegionalTransit {
 
     private func file(_ id: String) -> URL { directory.appendingPathComponent(id + ".zip") }
 
+    func findStops(_ text: String, near: Coordinate?) throws -> [(name: String, point: Coordinate)]? {
+        let id: String
+        if UserDefaults.standard.bool(forKey: Self.selection) { id = Self.imported }
+        else if let near, let feed = RegionalFeed.allCases.first(where: { $0.covers(near) }) {
+            id = feed.rawValue
+        } else if let cached, cached.id != Self.imported {
+            id = cached.id
+        } else {
+            let available = dates().filter { $0.key != Self.imported }
+            guard let newest = available.max(by: { $0.value < $1.value }) else { return nil }
+            id = newest.key
+        }
+        guard FileManager.default.fileExists(atPath: file(id).path) else { return nil }
+        let table = try load(id)
+        try Task.checkCancellation()
+        return table.matchingStops(text, near: near)
+    }
+
     private func read(_ url: URL) throws -> Data {
         guard let bytes = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize, (1...Self.limit).contains(bytes) else {
             throw TransitError("Choose a GTFS ZIP file of 64 MB or less.")

@@ -28,6 +28,31 @@ public struct RegionalTimetable: Sendable {
     // Indexed by station ID. -1 prohibits same-station changes; absent means a default 2-minute connection.
     let changes: [Int: Int]
 
+    /// Returns actual boarding points from the active feed, including separate
+    /// platforms with the same name. A blank search lists nearby stops.
+    public func matchingStops(_ text: String, near anchor: Coordinate?, limit: Int = 12) -> [(name: String, point: Coordinate)] {
+        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard limit > 0, !words.isEmpty || anchor?.isValid == true else { return [] }
+        let options: String.CompareOptions = [.diacriticInsensitive,.caseInsensitive]
+        var matches: [(rank: Int, distance: Double, station: Int)] = []
+        for i in stops.indices where !tripsAt[i].isEmpty {
+            let stop = stops[i], rank: Int
+            if words.isEmpty { rank = 0 }
+            else if stop.name.compare(words, options: options) == .orderedSame { rank = 0 }
+            else if let match = stop.name.range(of: words, options: options) { rank = match.lowerBound == stop.name.startIndex ? 1 : 2 }
+            else { continue }
+            let distance = anchor.flatMap { $0.isValid ? RoutePlayback.distance($0,stop.point) : nil } ?? 0
+            matches.append((rank, distance, i))
+        }
+        matches.sort { a, b in
+            if a.rank != b.rank { return a.rank < b.rank }
+            if a.distance != b.distance { return a.distance < b.distance }
+            if stops[a.station].name != stops[b.station].name { return stops[a.station].name < stops[b.station].name }
+            return a.station < b.station
+        }
+        return matches.prefix(min(limit, 100)).map { (stops[$0.station].name, stops[$0.station].point) }
+    }
+
     public init(zip: Data) throws {
         let source = try RegionalTransitArchive(zip)
         var names = Set<String>(), zones = Set<String>()

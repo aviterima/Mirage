@@ -40,6 +40,8 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+      - name: Select developer tools for the target Mac
+        run: bash ios/scripts/select-ci-xcode.sh
       - name: Determine mode without secrets
         env:
           REQUESTED_MODE: ${{ inputs.mode }}

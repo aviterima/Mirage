@@ -69,6 +69,9 @@ final class ProofModel: ObservableObject {
     var isPlayingItinerary: Bool { running && itinerary != nil }
     var endOfItinerary: Coordinate? { itinerary?.legs.last?.endPoint }
     var liveItineraryID: UUID? { isPlayingItinerary ? outputID : nil }
+    private(set) var livePlanRevision: UInt64 = 0
+    var liveEditBoundary: Int? { canEditLiveItinerary ? itinerary?.index : nil }
+    var liveNextDeparture: Date? { itinerary?.secondsUntilNextDeparture.map { Date().addingTimeInterval($0) } }
     var canEditLiveItinerary: Bool { isPlayingItinerary && departure == nil && !stopping && !busy }
     var canSkipTravel: Bool { canEditLiveItinerary && itinerary?.phase == .traveling }
     var activeItineraryLegs: [ItineraryLeg] { itinerary?.legs ?? [] }
@@ -312,6 +315,7 @@ final class ProofModel: ObservableObject {
         guard let session else { return }
         let id = UUID()
         outputID = id
+        livePlanRevision &+= 1
         running = true; paused = false; canPause = departure == nil
         if !isConfiguredPreview { observer?.beginOutputObservation() }
         loop = Task { [weak self] in
@@ -452,17 +456,21 @@ final class ProofModel: ObservableObject {
         if playbackStatus != label { playbackStatus = label }
     }
 
-    private func editTrip(changesPlan: Bool = false, _ action: (inout ItineraryPlayback, Double) throws -> Void) {
-        guard var trip = itinerary, running, !stopping, !busy, departure == nil else { return }
+    @discardableResult
+    private func editTrip(changesPlan: Bool = false, _ action: (inout ItineraryPlayback, Double) throws -> Void) -> Bool {
+        guard var trip = itinerary, canEditLiveItinerary else { return false }
         do {
             try action(&trip, ProcessInfo.processInfo.systemUptime)
             itinerary = trip
+            if changesPlan { livePlanRevision &+= 1 }
             if checkpointRevision != nil {
                 if changesPlan { checkpointPlan() } else { checkpointCursor(at: ProcessInfo.processInfo.systemUptime) }
             }
             updateItineraryStatus()
+            return true
         } catch {
-            status = "Trip change could not be applied. Pause and route from the current location to replace a destination."
+            status = "The trip changed or the route no longer connects. Review the active stop before applying this edit."
+            return false
         }
     }
 
@@ -487,6 +495,17 @@ final class ProofModel: ObservableObject {
     func replaceItinerary(_ legs: [ItineraryLeg]) {
         editTrip(changesPlan: true) { try $0.replace(legs, at: $1) }
         if let trip = itinerary { route = trip.displayPoints }
+    }
+
+    @discardableResult
+    func updateUpcomingItinerary(_ upcoming: [ItineraryLeg], after index: Int, revision: UInt64) -> Bool {
+        guard revision == livePlanRevision, index == liveEditBoundary else {
+            status = "The active plan changed. Reopen upcoming stops before applying this edit."
+            return false
+        }
+        let applied = editTrip(changesPlan: true) { try $0.updateUpcoming(upcoming, after: index, at: $1) }
+        if applied, let itinerary { route = itinerary.displayPoints }
+        return applied
     }
 
     func undoItineraryEdit() {

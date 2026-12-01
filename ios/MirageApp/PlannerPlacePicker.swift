@@ -39,6 +39,9 @@ struct PlannerPlacePicker: View {
                         onSelect(StopChoice(name: "Map pin", address: planner.query, point: coordinate))
                     }.accessibilityIdentifier("use-entered-coordinate") }
                 }
+                if planner.mode == .transit {
+                    RegionalStopResults(query: planner.query, near: planner.stops.last?.point, onSelect: onSelect)
+                }
                 let matches = planner.savedMatches(library)
                 Section("Saved places") {
                     if matches.isEmpty { Text("No matching saved places").foregroundStyle(.secondary) }
@@ -69,6 +72,7 @@ struct PlannerPlacePicker: View {
                 }
             }
             .task(id: planner.query) {
+                guard planner.mode != .transit else { return }
                 let typed = planner.query.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard typed.count >= 3, SavedStopPlanner.parseCoordinate(typed) == nil else { return }
                 do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
@@ -87,9 +91,15 @@ struct PlannerStopEditor: View {
     @State private var item: StopChoice
     @State private var speed: String
     @State private var minutes: String
+    private let editCoordinates: Bool
+    @State private var latitude: String
+    @State private var longitude: String
     let onSave: (StopChoice) -> Void
 
-    init(choice: StopChoice, onSave: @escaping (StopChoice) -> Void) {
+    init(choice: StopChoice, editCoordinates: Bool = false, onSave: @escaping (StopChoice) -> Void) {
+        self.editCoordinates = editCoordinates
+        _latitude = State(initialValue: String(choice.point.lat))
+        _longitude = State(initialValue: String(choice.point.lng))
         _item = State(initialValue: choice)
         _speed = State(initialValue: String(format: "%g", choice.stop.avgMph))
         _minutes = State(initialValue: String(choice.stop.dwellMinutes))
@@ -100,6 +110,12 @@ struct PlannerStopEditor: View {
         NavigationStack {
             Form {
                 Section("Place") { TextField("Name", text: $item.stop.name).voiceInput($item.stop.name, field: "stop name") }
+                if editCoordinates {
+                    Section("Destination coordinates") {
+                        TextField("Latitude", text: $latitude).keyboardType(.numbersAndPunctuation)
+                        TextField("Longitude", text: $longitude).keyboardType(.numbersAndPunctuation)
+                    }
+                }
                 Section("Incoming leg") {
                     Picker("Travel mode", selection: $item.stop.mode) {
                         ForEach(TravelMode.allCases, id: \.self) { Text($0.plannerTitle).tag($0) }
@@ -148,6 +164,10 @@ struct PlannerStopEditor: View {
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Apply") {
                             guard let mph = Double(speed), let dwell = Int(minutes) else { return }
+                            if editCoordinates, let point = editedPoint, point != item.point {
+                                item.stop.point = point; item.stop.entrance = nil; item.stop.frozenRoute = nil
+                                item.stop.address = ""; item.stop.placeId = ""
+                            }
                             item.stop.avgMph = mph; item.stop.dwellMinutes = dwell; item.stop.ownRoutingPreferences = true
                             onSave(item)
                         }.disabled(!valid)
@@ -156,8 +176,14 @@ struct PlannerStopEditor: View {
         }
     }
 
+    private var editedPoint: Coordinate? {
+        guard let lat = Double(latitude), let lng = Double(longitude) else { return nil }
+        let point = Coordinate(lat: lat, lng: lng)
+        return point.isValid ? point : nil
+    }
+
     private var valid: Bool {
-        guard !item.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        guard (!editCoordinates || editedPoint != nil), !item.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               let mph = Double(speed), mph.isFinite, (1...1000).contains(mph),
               let dwell = Int(minutes), (0...1440).contains(dwell) else { return false }
         return true

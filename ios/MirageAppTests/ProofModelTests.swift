@@ -371,6 +371,30 @@ final class ProofModelTests: XCTestCase {
         XCTAssertNil(model.liveItineraryID)
     }
 
+    func testStaleUpcomingEditCannotUndoALaterEditOrNewSession() async throws {
+        let context = try makeContext(output: FixtureDeviceOutput())
+        defer { context.cleanDefaults() }
+        let model = context.model
+        model.mode = .preview
+        let b = Coordinate(lat: 32.3, lng: -111)
+        let first = ItineraryLeg(name: "Work", points: [point,b], travelSeconds: 1_000)
+        let second = ItineraryLeg(name: "Home", points: [b,point], travelSeconds: 1_000)
+        await model.playItinerary([first, second], name: "Day")
+        model.pauseOrResume()
+        let here = model.liveCoordinate, revision = model.livePlanRevision
+        XCTAssertEqual(model.liveEditBoundary, 0)
+        XCTAssertTrue(model.updateUpcomingItinerary([], after: 0, revision: revision))
+        XCTAssertEqual(model.liveCoordinate, here)
+        XCTAssertFalse(model.updateUpcomingItinerary([second], after: 0, revision: revision))
+        model.undoItineraryEdit()
+        XCTAssertEqual(model.activeItineraryLegs, [first,second])
+        await model.stop()
+        await model.playItinerary([first], name: "Another")
+        XCTAssertFalse(model.updateUpcomingItinerary([second], after: 0, revision: revision))
+        XCTAssertEqual(model.activeItineraryLegs.count, 1)
+        await model.stop()
+    }
+
     func testSetupIsLockedDuringOutputAndRestorationUnlocksOnlyForFreshRealFix() async throws {
         let context = try makeContext(output: FixtureDeviceOutput())
         defer { context.cleanDefaults() }

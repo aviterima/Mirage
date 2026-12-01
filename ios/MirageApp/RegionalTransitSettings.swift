@@ -1,4 +1,5 @@
 import SwiftUI
+import MirageCore
 import UniformTypeIdentifiers
 
 struct RegionalTransitSettings: View {
@@ -47,6 +48,48 @@ struct RegionalTransitSettings: View {
             catch { message = error.localizedDescription }
             dates = await RegionalTransit.shared.dates()
             busy = false
+        }
+    }
+}
+
+@MainActor
+struct RegionalStopResults: View {
+    let query: String
+    let near: Coordinate?
+    let onSelect: (StopChoice) -> Void
+    @State private var stops: [(name: String, point: Coordinate)] = []
+    @State private var hint = ""
+
+    var body: some View {
+        Section("Transit stops · offline") {
+            ForEach(stops.indices, id: \.self) { i in
+                let stop = stops[i]
+                Button {
+                    onSelect(StopChoice(name: stop.name, address: "Agency transit stop", point: stop.point))
+                } label: {
+                    VStack(alignment: .leading) {
+                        Text(stop.name)
+                        Text(String(format: "%.5f, %.5f", stop.point.lat, stop.point.lng)).font(.caption)
+                    }
+                }
+            }
+            if stops.isEmpty { Text(hint.isEmpty ? "Enter a stop name" : hint).font(.caption) }
+        }
+        .task(id: query) {
+            stops = []
+            hint = ""
+            let words = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard (words.isEmpty && near != nil) || words.count >= 2, SavedStopPlanner.parseCoordinate(words) == nil else { return }
+            do {
+                try await Task.sleep(for: .milliseconds(200))
+                let result = try await RegionalTransit.shared.findStops(words, near: near)
+                try Task.checkCancellation()
+                stops = result ?? []
+                if result == nil { hint = "Download or import a timetable in Setup to find agency stops offline." }
+                else if stops.isEmpty { hint = "No matching agency stops." }
+            } catch {
+                if !Task.isCancelled { hint = error.localizedDescription }
+            }
         }
     }
 }

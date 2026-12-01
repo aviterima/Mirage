@@ -14,10 +14,11 @@ public struct ItineraryLeg: Equatable, Sendable, Codable {
     public let entrance: Coordinate?
     public let destination: Coordinate?
     public let motion: TravelMotion?
+    public let requestedStop: SavedStop?
     public init(name: String, points: [Coordinate], travelSeconds: Double, dwellSeconds: Double = 0,
                 stayUntilLeave: Bool = false, mode: TravelMode? = nil, realism: Realism = .constant,
                 segments: [RouteSegment] = [], arrivalActivity: ArrivalActivity? = nil, entrance: Coordinate? = nil,
-                destination: Coordinate? = nil, motion: TravelMotion? = nil) {
+                destination: Coordinate? = nil, motion: TravelMotion? = nil, requestedStop: SavedStop? = nil) {
         self.name = name
         self.points = points
         self.travelSeconds = travelSeconds
@@ -30,6 +31,7 @@ public struct ItineraryLeg: Equatable, Sendable, Codable {
         self.entrance = entrance
         self.destination = destination
         self.motion = motion
+        self.requestedStop = requestedStop
     }
     public static func arrivalPoint(roadEnd: Coordinate, destination: Coordinate, mode: TravelMode,
                                     activity: ArrivalActivity, entrance: Coordinate?) -> Coordinate {
@@ -68,6 +70,7 @@ public struct ItineraryPlayback: Sendable {
         // An append is reversible until the added leg starts. For a replacement
         // require an unmoved position; never rewind a moving phone on Undo.
         let replacementPoint: Coordinate?
+        let lastUndoableIndex: Int
     }
 
     public init(legs: [ItineraryLeg], at time: Double) throws {
@@ -110,15 +113,19 @@ public struct ItineraryPlayback: Sendable {
         guard (-10...15).contains(driveOffsetMph) else { throw PlaybackError.invalidDuration }
     }
 
-    private static func validate(_ legs: [ItineraryLeg]) throws -> [ItineraryMotion] {
+    private static func validate(_ legs: [ItineraryLeg], preserving prefix: [ItineraryMotion] = []) throws -> [ItineraryMotion] {
         guard (1...1000).contains(legs.count) else { throw PlaybackError.invalidRoute }
         var count = 0
         var previous: ItineraryMotion?
-        return try legs.map { leg in
+        return try legs.enumerated().map { index, leg in
             count += leg.points.count + leg.segments.reduce(0) { $0 + $1.points.count }
             guard count <= 300_000 else { throw PlaybackError.invalidRoute }
             guard leg.dwellSeconds <= 366 * 86_400, leg.travelSeconds <= 366 * 86_400 else {
                 throw PlaybackError.invalidDuration
+            }
+            if index < prefix.count {
+                previous = prefix[index]
+                return prefix[index]
             }
             if let previous, previous.endpoint != leg.points.first { throw PlaybackError.invalidRoute }
             let path = try ItineraryMotion(leg, departingVia: previous?.departureDoor)
@@ -149,7 +156,7 @@ public struct ItineraryPlayback: Sendable {
     public var legProgress: Double { min(1, elapsed / paths[index].seconds) }
     public var remainingStay: Double { max(0, paths[index].seconds + legs[index].dwellSeconds - elapsed) }
     public var canUndo: Bool {
-        guard let undo, index < undo.legs.count else { return false }
+        guard let undo, index <= undo.lastUndoableIndex else { return false }
         return undo.replacementPoint.map { $0 == coordinate } ?? true
     }
 
@@ -226,11 +233,41 @@ public struct ItineraryPlayback: Sendable {
     public mutating func append(_ extra: [ItineraryLeg], at time: Double) throws {
         guard let end = legs.last?.endPoint, extra.first?.points.first == end else { throw PlaybackError.invalidRoute }
         let joined = legs + extra
-        let updated = try Self.validate(joined)
+        let updated = try Self.validate(joined, preserving: paths)
         try advance(to: time)
-        undo = EditSnapshot(legs: legs, paths: paths, replacementPoint: nil)
+        undo = EditSnapshot(legs: legs, paths: paths, replacementPoint: nil, lastUndoableIndex: legs.count - 1)
         legs = joined; paths = updated
         if phase == .arrived { next() }
+    }
+
+    /// Preserve the entire traveled prefix, including the currently active leg.
+    /// A route prepared across a leg boundary may no longer have the correct origin.
+    public mutating func updateUpcoming(_ future: [ItineraryLeg], after expectedIndex: Int, at time: Double) throws {
+        try advance(to: time)
+        guard index == expectedIndex else { throw PlaybackError.invalidTransition }
+        let count = index + 1
+        let updatedLegs = Array(legs.prefix(count)) + future
+        let updatedPaths = try Self.validate(updatedLegs, preserving: Array(paths.prefix(count)))
+        undo = EditSnapshot(legs: legs, paths: paths, replacementPoint: nil, lastUndoableIndex: index)
+        legs = updatedLegs
+        paths = updatedPaths
+        if phase == .arrived && !future.isEmpty { next() }
+    }
+
+    public var secondsUntilNextDeparture: Double? {
+        guard !paused, !held else { return nil }
+        if phase == .arrived { return 0 }
+        guard !legs[index].stayUntilLeave else { return nil }
+        if phase == .staying { return remainingStay / scale }
+        let path = paths[index]
+        var time = elapsed, remaining = legs[index].dwellSeconds
+        while time < path.seconds {
+            let interval = path.paceInterval(at: time, useEstimate: usesDriveEstimate, offsetMph: driveOffsetMph)
+            guard interval.end > time else { return nil }
+            remaining += (interval.end - time) / interval.rate
+            time = interval.end
+        }
+        return remaining / scale
     }
 
     public mutating func adjustStay(by seconds: Double, at time: Double) throws {
@@ -240,6 +277,7 @@ public struct ItineraryPlayback: Sendable {
         let consumed = elapsed - paths[index].seconds
         let duration = max(consumed, current.dwellSeconds + seconds)
         guard duration.isFinite, duration <= 366 * 86_400 else { throw PlaybackError.invalidDuration }
+        undo = EditSnapshot(legs: legs, paths: paths, replacementPoint: nil, lastUndoableIndex: index)
         legs[index].dwellSeconds = duration
         if remainingStay == 0 { next() }
     }
@@ -253,7 +291,7 @@ public struct ItineraryPlayback: Sendable {
         // Map providers may quantize coordinates slightly. Never accept a stale route
         // that would move the observer several streets back to an earlier location.
         guard abs(first.lat - anchor.lat) < 0.00001, abs(first.lng - anchor.lng) < 0.00001 else { throw PlaybackError.invalidRoute }
-        undo = EditSnapshot(legs: legs, paths: paths, replacementPoint: first)
+        undo = EditSnapshot(legs: legs, paths: paths, replacementPoint: first, lastUndoableIndex: 0)
         replacedCursor = (index, elapsed, phase)
         legs = newLegs; paths = updated; index = 0; elapsed = 0; phase = .traveling
     }
@@ -263,6 +301,8 @@ public struct ItineraryPlayback: Sendable {
         legs = snapshot.legs; paths = snapshot.paths
         if snapshot.replacementPoint != nil, let cursor = replacedCursor {
             index = cursor.index; elapsed = cursor.elapsed; phase = cursor.phase
+        } else if phase == .arrived && index + 1 < legs.count {
+            next()
         }
         undo = nil; replacedCursor = nil
     }

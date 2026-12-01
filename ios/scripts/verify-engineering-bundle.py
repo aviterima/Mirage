@@ -17,7 +17,8 @@ info = plistlib.loads((args.bundle / "Info.plist").read_bytes())
 executable = args.bundle / info["CFBundleExecutable"]
 keys = ["CFBundleIdentifier", "CFBundleShortVersionString", "CFBundleVersion",
         "UIDeviceFamily", "UIBackgroundModes", "NSLocationWhenInUseUsageDescription",
-        "NSLocalNetworkUsageDescription", "CFBundleSupportedPlatforms"]
+        "NSLocalNetworkUsageDescription", "NSSpeechRecognitionUsageDescription", "NSMicrophoneUsageDescription",
+        "NSBonjourServices", "UIFileSharingEnabled", "CFBundleSupportedPlatforms"]
 report = {"bundle": str(args.bundle), "metadata": {key: info.get(key) for key in keys},
           "executableBytes": executable.stat().st_size,
           "executableSHA256": hashlib.sha256(executable.read_bytes()).hexdigest(),
@@ -34,6 +35,10 @@ assert info["UIDeviceFamily"] == [1], "Expected iPhone-only device family"
 assert "location" in info.get("UIBackgroundModes", []), "Missing location background mode"
 assert str(info.get("NSLocationWhenInUseUsageDescription", "")).strip(), "Missing location purpose"
 assert str(info.get("NSLocalNetworkUsageDescription", "")).strip(), "Missing local-network purpose"
+assert str(info.get("NSMicrophoneUsageDescription", "")).strip(), "Missing microphone purpose"
+assert str(info.get("NSSpeechRecognitionUsageDescription", "")).strip(), "Missing speech recognition purpose"
+assert "_remotepairing._tcp" in info.get("NSBonjourServices", []), "Missing phone service discovery declaration"
+assert info.get("UIFileSharingEnabled") is True, "Missing USB setup transfer support"
 assert args.platform in info["CFBundleSupportedPlatforms"], "Wrong build platform"
 assert report["executableBytes"] > 0, "Missing executable"
 assert not report["hasSignatureDirectory"], "Engineering build must remain unsigned"

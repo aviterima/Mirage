@@ -44,6 +44,25 @@ extension TravelMode {
     }
 }
 
+struct StopOrderProposal: Identifiable {
+    let id = UUID()
+    let revision: Int
+    let stops: [StopChoice]
+    let beforeMeters: Double
+    let afterMeters: Double
+    var improvesOrder: Bool { afterMeters < beforeMeters }
+}
+
+enum StopOrderIssue: LocalizedError {
+    case incomplete, scheduled
+    var errorDescription: String? {
+        switch self {
+        case .incomplete: return "Choose a start and at least three destinations to compare orders."
+        case .scheduled: return "This plan has arrival targets. Reorder its stops manually or remove the targets first."
+        }
+    }
+}
+
 @MainActor
 final class SavedStopPlanner: ObservableObject {
     typealias SearchProvider = @MainActor (String) async throws -> [StopChoice]
@@ -247,14 +266,54 @@ final class SavedStopPlanner: ObservableObject {
 
     func reorder(from offsets: IndexSet, to destination: Int) {
         guard !offsets.isEmpty, offsets.allSatisfy(stops.indices.contains), (0...stops.count).contains(destination) else { return }
-        let before = stops.map(\.id)
+        var reordered = stops
         let moving = offsets.sorted().map { stops[$0] }
-        for i in offsets.sorted(by: >) { stops.remove(at: i) }
+        for i in offsets.sorted(by: >) { reordered.remove(at: i) }
         let insert = destination - offsets.filter { $0 < destination }.count
-        stops.insert(contentsOf: moving, at: insert)
-        let prior = Dictionary(uniqueKeysWithValues: zip(before.dropFirst(), before))
-        for i in stops.indices where i == 0 || prior[stops[i].id] != stops[i - 1].id { invalidateIncoming(at: i) }
+        reordered.insert(contentsOf: moving, at: insert)
+        applyOrder(reordered)
+    }
+
+    private func applyOrder(_ ordered: [StopChoice]) {
+        let ids = stops.map(\.id)
+        guard ordered.map(\.id) != ids else { return }
+        let prior = Dictionary(uniqueKeysWithValues: zip(ids.dropFirst(), ids))
+        stops = ordered
+        for i in stops.indices {
+            let previous: String? = i > 0 ? stops[i - 1].id : nil
+            if prior[stops[i].id] != previous { invalidateIncoming(at: i) }
+        }
         changed()
+    }
+
+    func suggestedOrder() throws -> StopOrderProposal {
+        guard kind == .itinerary, !needsRealStart, (4...101).contains(stops.count),
+              let first = stops.first, let last = stops.last else { throw StopOrderIssue.incomplete }
+        guard stops.dropFirst().allSatisfy({ $0.stop.arriveByMillis == nil }) else { throw StopOrderIssue.scheduled }
+        var remaining = Array(stops.dropFirst().dropLast()), order = [first]
+        var cursor = first.point
+        while !remaining.isEmpty {
+            // A tie retains the earlier input stop, matching the Android nearest-neighbor proposal.
+            var nearest = 0, distance = HikingTrail.distance(cursor, remaining[0].point)
+            for i in remaining.indices.dropFirst() {
+                let candidate = HikingTrail.distance(cursor, remaining[i].point)
+                if candidate < distance { nearest = i; distance = candidate }
+            }
+            let next = remaining.remove(at: nearest)
+            order.append(next); cursor = next.point
+        }
+        order.append(last)
+        let before = HikingTrail.length(stops.map(\.point)), after = HikingTrail.length(order.map(\.point))
+        return StopOrderProposal(revision: revision, stops: after < before ? order : stops,
+                                 beforeMeters: before, afterMeters: min(before, after))
+    }
+
+    func apply(_ proposal: StopOrderProposal) throws {
+        guard proposal.revision == revision, proposal.stops.first?.id == stops.first?.id,
+              proposal.stops.last?.id == stops.last?.id, Set(proposal.stops.map(\.id)) == Set(stops.map(\.id)) else {
+            throw PlannerIssue.edited
+        }
+        if proposal.improvesOrder { applyOrder(proposal.stops) }
     }
 
     func addHike(_ additions: [SavedStop]) {
@@ -330,8 +389,8 @@ final class SavedStopPlanner: ObservableObject {
         }
     }
 
-    func liveLegs(from origin: Coordinate, stops destinations: [StopChoice]) async throws -> [ItineraryLeg] {
-        let paths = try await directions(from: origin, destinations: destinations, departure: Date())
+    func liveLegs(from origin: Coordinate, stops destinations: [StopChoice], departure: Date = Date()) async throws -> [ItineraryLeg] {
+        let paths = try await directions(from: origin, destinations: destinations, departure: departure)
         return zip(paths, destinations).map(leg)
     }
 
@@ -374,10 +433,12 @@ final class SavedStopPlanner: ObservableObject {
         let (archive, item) = pair, stop = item.stop
         let customTiming = stop.mode != .transit && stop.avgMph > 0 && stop.avgMph != stop.mode.plannerSpeed
         let seconds = customTiming && archive.distance > 0 ? archive.distance / (stop.avgMph * 0.44704) : archive.seconds
+        var requested = stop
+        requested.frozenRoute = nil
         return ItineraryLeg(name: item.name, points: archive.points, travelSeconds: max(1, archive.motion?.seconds ?? seconds),
                             dwellSeconds: Double(stop.dwellMinutes) * 60, stayUntilLeave: stop.stayUntilLeave,
                             mode: stop.mode, realism: stop.routingRealism ?? realism, segments: archive.segments,
-                            arrivalActivity: stop.arrivalActivity, entrance: stop.entrance, destination: stop.point, motion: archive.motion)
+                            arrivalActivity: stop.arrivalActivity, entrance: stop.entrance, destination: stop.point, motion: archive.motion, requestedStop: requested)
     }
 
     func load(_ item: SavedScenario, real: Coordinate?) {
@@ -405,24 +466,27 @@ final class SavedStopPlanner: ObservableObject {
         }
     }
 
+    func editableStop(for leg: ItineraryLeg) -> StopChoice? {
+        guard let dest = leg.destination ?? leg.endPoint else { return nil }
+        let matched = stops.first { $0.name == leg.name && $0.point == dest }
+        var stop = leg.requestedStop ?? matched?.stop ?? SavedStop(name: leg.name, point: dest)
+        stop.mode = leg.mode ?? .drive
+        if leg.requestedStop == nil && matched == nil { stop.avgMph = stop.mode.plannerSpeed }
+        stop.dwellMinutes = min(1440, max(0, Int((leg.dwellSeconds / 60).rounded())))
+        stop.stayUntilLeave = leg.stayUntilLeave; stop.entrance = leg.entrance
+        stop.arrivalActivity = leg.arrivalActivity ?? .outdoor; stop.routingRealism = leg.realism
+        stop.ownRoutingPreferences = true
+        let distance = zip(leg.points, leg.points.dropFirst()).reduce(0.0) { $0 + $1.0.plannerMeters(to: $1.1) }
+        stop.frozenRoute = ArchivedRoute(points: leg.points, distance: distance, seconds: leg.travelSeconds, segments: leg.segments)
+        return StopChoice(stop)
+    }
+
     func scenario(forActive legs: [ItineraryLeg], named label: String) -> SavedScenario? {
         let title = label.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty, title.utf16.count <= 160, !legs.isEmpty, legs.count <= 100,
               let start = legs.first?.points.first else { return nil }
-        var archived: [SavedStop] = []
-        for leg in legs {
-            guard let dest = leg.destination ?? leg.endPoint else { return nil }
-            let matches = stops.filter { $0.name == leg.name && $0.point == dest }
-            var stop = matches.first?.stop ?? SavedStop(name: leg.name, point: dest)
-            stop.mode = leg.mode ?? .drive; stop.avgMph = stop.mode.plannerSpeed
-            stop.dwellMinutes = min(1440, max(0, Int((leg.dwellSeconds / 60).rounded())))
-            stop.stayUntilLeave = leg.stayUntilLeave; stop.entrance = leg.entrance
-            stop.arrivalActivity = leg.arrivalActivity ?? .outdoor; stop.routingRealism = leg.realism
-            stop.ownRoutingPreferences = true
-            let distance = zip(leg.points, leg.points.dropFirst()).reduce(0.0) { $0 + $1.0.plannerMeters(to: $1.1) }
-            stop.frozenRoute = ArchivedRoute(points: leg.points, distance: distance, seconds: leg.travelSeconds, segments: leg.segments)
-            archived.append(stop)
-        }
+        let archived = legs.compactMap { editableStop(for: $0)?.stop }
+        guard archived.count == legs.count else { return nil }
         return SavedScenario(id: UUID().uuidString, name: title, kind: .itinerary,
             createdAt: Int64(Date().timeIntervalSince1970 * 1000), start: start,
             startName: stops.first?.point == start ? stops.first?.name ?? "Start" : "Trip start",

@@ -6,6 +6,11 @@ on:
       - "ios/**"
       - ".github/workflows/ios-package.yml"
   workflow_dispatch:
+    inputs:
+      retain_personal_project:
+        description: "Keep the unsigned Personal Team Xcode project for engineering acceptance testing."
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -13,9 +18,11 @@ permissions:
 jobs:
   unsigned-iphone-package:
     runs-on: macos-15
-    timeout-minutes: 55
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+      - name: Select developer tools for the target Mac
+        run: bash ios/scripts/select-ci-xcode.sh
       - name: Test and build the checked-out native bridge
         run: |
           rustup toolchain install 1.90.0 --profile minimal --target aarch64-apple-ios
@@ -27,6 +34,16 @@ jobs:
         run: bash ios/scripts/build-device-app.sh
       - name: Package and validate the complete iPhone app bundle
         run: bash ios/scripts/package-device-app.sh
+      - name: Build relocated Personal Team project and Mac setup scheme
+        run: bash ios/scripts/package-personal-xcode.sh
+      - name: Retain the Personal Team project for engineering acceptance
+        if: ${{ inputs.retain_personal_project || (github.event_name == 'push' && github.ref == 'refs/heads/codex/ios-android-parity-20261130') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: Mirage-Personal-Team-engineering-project
+          path: ios/build/PersonalXcode
+          if-no-files-found: error
+          retention-days: 7
       - name: Upload unsigned IPA, checksums, and provenance
         uses: actions/upload-artifact@v4
         with:

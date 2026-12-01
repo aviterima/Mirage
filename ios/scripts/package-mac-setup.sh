@@ -47,8 +47,8 @@ cp "$ROOT/MacSetup/Info.plist" "$CONTENTS/Info.plist"
 xcrun swiftc -O -parse-as-library -target arm64-apple-macos13.0 -sdk "$(xcrun --sdk macosx --show-sdk-path)" \
   "$ROOT/MacSetup/PreparePhone.swift" -o "$CONTENTS/MacOS/PreparePhone"
 plutil -lint "$CONTENTS/Info.plist" >/dev/null
-lipo -verify_arch arm64 "$CONTENTS/MacOS/PreparePhone"
-lipo -verify_arch arm64 "$CONTENTS/Helpers/mirage-usb-setup"
+lipo "$CONTENTS/MacOS/PreparePhone" -verify_arch arm64
+lipo "$CONTENTS/Helpers/mirage-usb-setup" -verify_arch arm64
 if [[ "$MODE" == --dry-run ]]; then
   codesign --force --sign - "$CONTENTS/Helpers/mirage-usb-setup"
   codesign --force --sign - "$APP"

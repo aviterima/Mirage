@@ -11,6 +11,7 @@ private func matchingVoicePlaces(_ name: String, in saved: [SavedScenario]) -> [
 
 @MainActor
 func handlePlannerVoice(_ command: TripVoiceCommand, planner: SavedStopPlanner, model: ProofModel) async -> String {
+    InteractionReport.shared.event(.voice, .request)
     if command == .status { return model.playbackStatus + ". " + model.status }
     if command == .help {
         return "Add saved Home. Search for an address. Walk to Home then stay for ten minutes then drive to Work. Move stop two to position one. Remove stop two. Reverse stops. Save trip as Weekend. Pause. Resume. Leave now. Speed up to five times. Extend stay by two minutes. Undo last change. Stop simulation."

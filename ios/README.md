@@ -8,13 +8,13 @@ Choose **Place**, **Route** or **Itinerary** on the map. Select an origin and de
 
 Each destination has a travel mode, speed and stay settings. Itineraries can combine modes. Named hiking trails use mapped trail geometry. Park, walk and return are separate stages. Archive a plan to keep its available route geometry. Source coverage and network availability affect searches and fresh routes. GPS output transmits latitude and longitude. Displayed speeds, headings and altitude calculated by the planner should be verified independently against the fields that iOS actually gives another app.
 
-The **Saved** tab supports named places, routes, itineraries, aliases, favorites and Android v1 backup import/export. Drafts and journey recordings use separate private files. The **Recordings** tab distinguishes real journeys, accepted device output and preview samples. Check **Setup → Output diagnostics** to compare the planned position, a transport acknowledgement and an independent Core Location observation.
+The **Saved** tab supports named places, routes, itineraries, aliases, favorites and Android v1 backup import/export. Drafts and journey recordings use separate private files. The **Recordings** tab distinguishes real journeys, accepted device output and preview samples. The optional interaction log under Setup saves a bounded local list of action categories, supports problem markers and exports on request. Check **Setup → Output diagnostics** to compare the planned position, a transport acknowledgement and an independent Core Location observation.
 
 ## Installation and hardware acceptance
 
 The recipient workflow uses a privately signed download and the Mac assistant. The operator signs the iPhone app for the registered device and signs and notarizes the Mac assistant. The assistant uses the installed Xcode to check the developer image when required. On USB the phone owner authorizes pairing and any prompts. The assistant transfers the pairing record to the app. Pairing material is excluded from plan backups. [Mac assistant](MacSetup/README.md)
 
-The product requirement is a single iPhone app during use. A computer or a second app required during playback would fail that requirement. Previously configured local tunnel connections remain available for diagnostics. Test standalone on a separate authorized phone on the target OS before delivering the recipient download.
+The product requirement is a single iPhone app during use. A computer or a second app required during playback would fail that requirement. New installations first try the paired service advertised on a network address assigned to the iPhone itself. The bridge binds its sockets to that same local address. iOS may decline this connection. Previously configured local tunnel connections remain available for diagnostics. Test standalone on a separate authorized phone on the target OS before delivering the recipient download.
 
 | Test | Required observation |
 | --- | --- |

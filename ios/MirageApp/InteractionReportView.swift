@@ -7,6 +7,8 @@ final class InteractionReport: ObservableObject {
     @Published private(set) var log = InteractionAudit()
     @Published private(set) var notice: String?
     private let url: URL?
+    private let writer = DispatchQueue(label: "com.mirage.interaction-log", qos: .utility)
+    private var revision = 0
 
     private init() {
         url = try? PrivateFiles.directory().appendingPathComponent("interactions.json")
@@ -38,16 +40,25 @@ final class InteractionReport: ObservableObject {
 
     @discardableResult
     private func write(_ proposed: InteractionAudit) -> Bool {
-        guard var url else { notice = "Private storage is unavailable."; return false }
-        do {
-            try proposed.data().write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-            var values = URLResourceValues()
-            values.isExcludedFromBackup = true
-            try url.setResourceValues(values)
-            log = proposed
-            notice = nil
-            return true
-        } catch { notice = "Unable to store the interaction log."; return false }
+        guard let destination = url else { notice = "Private storage is unavailable."; return false }
+        revision += 1
+        let version = revision
+        log = proposed
+        writer.async {
+            var file = destination
+            do {
+                try proposed.data().write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+                var flags = URLResourceValues()
+                flags.isExcludedFromBackup = true
+                try file.setResourceValues(flags)
+                Task { @MainActor in if version == self.revision { self.notice = nil } }
+            } catch {
+                Task { @MainActor in
+                    if version == self.revision { self.notice = "Changes are in memory. Unable to store the log on this iPhone." }
+                }
+            }
+        }
+        return true
     }
 }
 

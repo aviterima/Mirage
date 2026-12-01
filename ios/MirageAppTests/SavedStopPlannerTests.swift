@@ -204,4 +204,67 @@ final class SavedStopPlannerTests: XCTestCase {
         let closed = SavedStopPlanner(); closed.enableDraftPersistence(at: url)
         XCTAssertNil(closed.picking); XCTAssertEqual(closed.query, "")
     }
+    func testUpcomingEditPreservesUnaffectedLegsAndStartsAfterCurrentDestination() async throws {
+        let a = Coordinate(lat: 37.12, lng: -122.12), b = Coordinate(lat: 37.15, lng: -122.16)
+        let c = Coordinate(lat: 37.18, lng: -122.19), d = Coordinate(lat: 37.20, lng: -122.20)
+        let replacement = Coordinate(lat: 37.29, lng: -122.24)
+        var requests: [(Coordinate, TravelMode)] = []
+        let planner = SavedStopPlanner(routeProvider: { origin, stop in
+            requests.append((origin, stop.mode))
+            return ArchivedRoute(points: [origin, stop.point], distance: 1000, seconds: 10)
+        })
+        let legs = [ItineraryLeg(name: "Current", points: [a,b], travelSeconds: 60),
+                    ItineraryLeg(name: "Second", points: [b,c], travelSeconds: 101, mode: .walk),
+                    ItineraryLeg(name: "Third", points: [c,d], travelSeconds: 103, mode: .bike)]
+        let changes = try XCTUnwrap(UpcomingStopEdit(planner: planner, session: UUID(), revision: 7, legs: legs, after: 0))
+        XCTAssertEqual(changes.rows.map(\.name), ["Second", "Third"])
+        var edited = changes.rows
+        edited[0].stop.dwellMinutes = 8
+        edited[1].stop.point = replacement
+        edited[1].stop.mode = .walk
+        let prepared = try await changes.prepare(edited, planner: planner, departure: Date())
+        XCTAssertEqual(requests.count, 1); XCTAssertEqual(requests[0].0, c); XCTAssertEqual(requests[0].1, .walk)
+        XCTAssertEqual(prepared[0].points, [b,c]); XCTAssertEqual(prepared[0].travelSeconds, 101)
+        XCTAssertEqual(prepared[0].dwellSeconds, 480); XCTAssertEqual(prepared[1].points, [c,replacement])
+        let empty = try await changes.prepare([], planner: planner, departure: nil)
+        XCTAssertTrue(empty.isEmpty)
+        let swapped = try await changes.prepare(Array(changes.rows.reversed()), planner: planner, departure: Date())
+        XCTAssertEqual(swapped.map(\.name), ["Third","Second"])
+        XCTAssertEqual(swapped[0].points.first, b)
+        XCTAssertEqual(swapped[1].points.first, d)
+    }
+    func testShorterOrderNeedsApplyAndPreservesFixedEndsMetadataAndUnaffectedPaths() throws {
+        let planner = SavedStopPlanner()
+        let positions = [0.0, 3, 1, 2, 4, 6].map { Coordinate(lat: 0, lng: $0) }
+        planner.append(StopChoice(name: "Start", point: positions[0]))
+        for i in 1..<positions.count {
+            let path = ArchivedRoute(points: [positions[i-1], positions[i]], distance: 800, seconds: 700)
+            planner.append(StopChoice(SavedStop(name: "Stop " + String(i), point: positions[i], dwellMinutes: 10 * i,
+                mode: .walk, avgMph: 3, frozenRoute: path, arrivalActivity: .trailhead)))
+        }
+        let original = planner.stops
+        let proposal = try planner.suggestedOrder()
+        XCTAssertTrue(proposal.improvesOrder); XCTAssertLessThan(proposal.afterMeters, proposal.beforeMeters)
+        XCTAssertEqual(planner.stops, original)
+        XCTAssertEqual(proposal.stops.map(\.id), [0,2,3,1,4,5].map { original[$0].id })
+        try planner.apply(proposal)
+        XCTAssertEqual(planner.stops.map(\.dwellMinutes), [0,20,30,10,40,50])
+        XCTAssertNil(planner.stops[1].stop.frozenRoute)
+        XCTAssertEqual(planner.stops[2].stop.frozenRoute, original[3].stop.frozenRoute)
+        XCTAssertEqual(planner.stops.last?.stop.frozenRoute, original.last?.stop.frozenRoute)
+        let unchanged = try planner.suggestedOrder()
+        XCTAssertFalse(unchanged.improvesOrder)
+    }
+
+    func testShorterOrderBlocksScheduledAndStaleProposals() throws {
+        let planner = SavedStopPlanner()
+        for p in [0.0, 2, 1, 3] { planner.append(StopChoice(name: String(p), point: Coordinate(lat: 1, lng: p))) }
+        let proposed = try planner.suggestedOrder()
+        var fixed = planner.stops[1]
+        fixed.stop.arriveByMillis = 60_000
+        planner.update(fixed)
+        XCTAssertThrowsError(try planner.suggestedOrder())
+        XCTAssertThrowsError(try planner.apply(proposed))
+        XCTAssertEqual(planner.stops[1].point, fixed.point)
+    }
 }

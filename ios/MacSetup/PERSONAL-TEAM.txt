@@ -1,0 +1,15 @@
+Mirage for iPhone • Personal Team installation on an Apple-silicon Mac
+
+Open Mirage.xcodeproj in the folder you unzipped. If Xcode asks whether you trust this project, check that it came from your Mirage maintainer before opening it.
+
+1. Plug in and unlock your iPhone. In Xcode’s toolbar select the Mirage scheme and your connected iPhone. If asked, approve Trust on the iPhone.
+2. Click the blue Mirage project on the left. Under TARGETS choose Mirage, then Signing & Capabilities. Choose your existing Personal Team in the Team box. Keep Automatically manage signing selected. Use the Apple Account you used for the previous Mirage install so it can update in place.
+3. Click the ▶ Run button. If the iPhone asks you to enable Developer Mode, finish the restart and Run again. If iOS reports an untrusted developer, open Settings → General → VPN & Device Management and trust your own Apple Development account when it appears. Keep the extracted folder for future refreshes.
+4. For first-time pairing, select the Prepare This iPhone scheme in Xcode’s toolbar, choose My Mac, and click ▶ Run. Click Prepare This iPhone in the window that opens. It transfers the setup record directly to Mirage via the trusted cable. Return to Mirage on the iPhone and check Setup. If your existing pairing still works, this step is optional.
+5. Before relying on an untethered session, disconnect the cable and confirm the new location and its reset in Apple Maps.
+
+Refresh an expired Personal Team install
+
+Reconnect the same unlocked iPhone, open this same Mirage.xcodeproj, select Mirage and your iPhone, and click ▶ Run. Free Personal Team provisioning normally expires after seven days; Xcode issues a fresh profile when eligible. Keeping the same bundle identifier and Apple Account normally retains saved plans. If Xcode reports a signing or account error, keep the installed app and record Xcode’s exact message.
+
+This engineering project uses the already-installed Xcode. It includes the iPhone and Apple-silicon Mac native libraries, the generated project and the required ZIPFoundation Swift sources. All project dependencies are local in the extracted folder. It contains no Apple sign-in details or signed installation profile. Verify the included source revision and checksums with the maintainer before deployment. Physical output, restart recovery and phone-only use require acceptance on the target iPhone.

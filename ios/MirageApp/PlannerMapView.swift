@@ -26,6 +26,9 @@ struct SavedStopPlannerView: View {
     @State private var activeSave: SavedScenario?
     @State private var activeSaveSession: UUID?
     @State private var showReorder = false
+    @State private var upcomingEdit: UpcomingStopEdit?
+    @State private var orderProposal: StopOrderProposal?
+
     @State private var notice: String?
     @State private var confirmKind: ScenarioKind?
     @State private var liveAction: LiveEdit?
@@ -74,6 +77,36 @@ struct SavedStopPlannerView: View {
                 onSelect: { choose($0, for: field) },
                 onPin: { planner.picking = nil; pinFor = field; mapOnly = true },
                 onLocation: { planner.picking = nil; requestLocation(for: field) })
+        }
+        .sheet(item: $orderProposal) { proposal in
+            NavigationStack {
+                List {
+                    Section("Straight-line distance") {
+                        LabeledContent("Current order", value: String(format: "%.2f mi", proposal.beforeMeters / 1609.344))
+                        LabeledContent("Suggested order", value: String(format: "%.2f mi", proposal.afterMeters / 1609.344))
+                    }
+                    if !proposal.improvesOrder { Text("The nearest-stop search found no shorter order.") }
+                    Section("Proposed sequence") {
+                        ForEach(Array(proposal.stops.enumerated()), id: \.element.id) { index, item in
+                            Text("\(index + 1). " + item.name)
+                        }
+                    }
+                }
+                .navigationTitle("Review suggested order").navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { orderProposal = nil } }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Apply") {
+                            do { try planner.apply(proposal); notice = nil }
+                            catch { notice = error.localizedDescription }
+                            orderProposal = nil
+                        }.disabled(!proposal.improvesOrder)
+                    }
+                }
+            }
+        }
+        .sheet(item: $upcomingEdit) { snapshot in
+            PlannerUpcomingStops(planner: planner, model: model, snapshot: snapshot)
         }
         .sheet(isPresented: $showReorder) {
             NavigationStack {
@@ -225,6 +258,12 @@ struct SavedStopPlannerView: View {
                     Button { planner.reverseStops() } label: { Label("Reverse", systemImage: "arrow.up.arrow.down") }
                 }
             }.font(.subheadline)
+            if planner.kind == .itinerary && planner.stops.count >= 4 {
+                Button("Suggest shorter order") {
+                    do { orderProposal = try planner.suggestedOrder(); notice = nil }
+                    catch { notice = error.localizedDescription }
+                }
+            }
         }
         if planner.kind != .place {
             DisclosureGroup("Trip options") {
@@ -371,6 +410,13 @@ struct SavedStopPlannerView: View {
                         Button("Add 5 min") { model.adjustStay(by: 300) }
                         Button("Subtract 5 min") { model.adjustStay(by: -300) }
                     }
+                }
+                if let boundary = model.liveEditBoundary, boundary + 1 < model.activeItineraryLegs.count {
+                    Button("Manage upcoming stops") {
+                        guard let session = model.liveItineraryID else { return }
+                        upcomingEdit = UpcomingStopEdit(planner: planner, session: session, revision: model.livePlanRevision,
+                                                        legs: model.activeItineraryLegs, after: boundary)
+                    }.disabled(!model.canEditLiveItinerary || applying)
                 }
                 Button("Save active itinerary") { savingLive = true; name = model.routeName; naming = true }
                 if activeSaveSession == model.liveItineraryID, let original = activeSave {

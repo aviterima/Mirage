@@ -79,4 +79,13 @@ final class RegionalTransitTests: XCTestCase {
         XCTAssertEqual(trip.sections.first?.departure, date("2026-12-02T07:40:00Z"))
         XCTAssertEqual(trip.sections.last?.arrival, date("2026-12-02T07:46:00Z"))
     }
+
+    func testOfflineStopPickerRetainsPlatformsAndPrioritizesNearbyExactNames() throws {
+        let feed = try RegionalTimetable(zip: data(["stops": "stop_id,stop_name,stop_lat,stop_lon\na,Café,33.4,-112\nb,Café North,33.41,-112\nc,Café,33.42,-112\nd,River,33.43,-112"]))
+        let places = feed.matchingStops("cafe", near: d)
+        XCTAssertEqual(places.map(\.name), ["Café","Café","Café North"])
+        XCTAssertEqual(places.first?.point.lat, 33.42)
+        XCTAssertEqual(feed.matchingStops("", near: d, limit: 1).first?.name, "River")
+        XCTAssertTrue(feed.matchingStops("", near: nil).isEmpty)
+    }
 }

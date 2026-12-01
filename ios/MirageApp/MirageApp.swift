@@ -292,6 +292,7 @@ struct MirageRootView: View {
             }
             TransitSettings()
             Section("About") {
+                NavigationLink("CarPlay connection") { CarConnectionView() }
                 NavigationLink("Interaction log") { InteractionReportView() }
                 LabeledContent("Version", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Unknown")
                 LabeledContent("Device output", value: DeviceTransport.isAvailable ? "Included" : "Preview build")

@@ -1,6 +1,6 @@
-# iPhone implementation — 26 October 2026
+# iPhone 0.3 development specification
 
-The owner authorized specification followed by code for an iPhone app with the same functionality as Android, including location output on the iPhone itself. See [implementation specification](docs/IPHONE_IMPLEMENTATION_2026-10-26.md), [parity requirements](docs/IPHONE_PARITY_2026-10-22.md) and [validation status](docs/IPHONE_VALIDATION_2026-10-26.md). A native engineering proof, portable core, backup interchange and pinned experimental device transport are in development. Signing and physical-device acceptance remain unrun; no feature parity is claimed. The earlier iPhone-view-only restriction below describes historical Android release scope.
+Target the Android 0.20.0 release for map planning, saved places, travel and recording behavior. A successful installation on a stock iPhone must allow simulated movement with the Mac disconnected and without a second app during playback. Acceptance includes another location app observing movement during background and locked-screen use, followed by a fresh real fix after Stop. The current physical target is iPhone 17 Pro on iOS 26.6.2. [Implementation and test protocol](ios/README.md) · [Feature comparison](docs/IPHONE_ANDROID_020_PARITY.md)
 
 # Mirage 0.19.1 — direct current-location selection
 

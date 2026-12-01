@@ -33,10 +33,7 @@ public struct HikingTrail: Identifiable, Equatable, Sendable {
     }
 
     public static func distance(_ a: Coordinate, _ b: Coordinate) -> Double {
-        let radians = Double.pi / 180
-        let h = pow(sin((b.lat - a.lat) * radians / 2), 2)
-            + cos(a.lat * radians) * cos(b.lat * radians) * pow(sin((b.lng - a.lng) * radians / 2), 2)
-        return 12742000 * asin(sqrt(max(0, min(1, h))))
+        RoutePlayback.distance(a, b)
     }
 
     public static func length(_ points: [Coordinate]) -> Double {
@@ -67,14 +64,7 @@ public struct HikingTrail: Identifiable, Equatable, Sendable {
                 let span = Self.distance(a, b)
                 if span < 0.001 { continue }
                 if remaining <= span {
-                    let r = Double.pi / 180
-                    let angle = span / 6371000
-                    let t = remaining / span
-                    let w = sin((1-t)*angle)/sin(angle), v = sin(t*angle)/sin(angle)
-                    let x = w*cos(a.lat*r)*cos(a.lng*r) + v*cos(b.lat*r)*cos(b.lng*r)
-                    let y = w*cos(a.lat*r)*sin(a.lng*r) + v*cos(b.lat*r)*sin(b.lng*r)
-                    let z = w*sin(a.lat*r) + v*sin(b.lat*r)
-                    outbound.append(Coordinate(lat: atan2(z, hypot(x,y))/r, lng: atan2(y,x)/r))
+                    outbound.append(RoutePlayback.interpolate(a, b, fraction: remaining / span))
                     break
                 }
                 outbound.append(b)

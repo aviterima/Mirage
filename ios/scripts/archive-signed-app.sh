@@ -88,16 +88,20 @@ modes = info.get('UIBackgroundModes')
 require(isinstance(modes, list) and 'location' in modes and all(isinstance(v, str) for v in modes),
         'Project location background mode is missing.')
 purposes = {}
-for key in ('NSLocationWhenInUseUsageDescription', 'NSLocalNetworkUsageDescription'):
+for key in ('NSLocationWhenInUseUsageDescription', 'NSLocalNetworkUsageDescription',
+            'NSMicrophoneUsageDescription', 'NSSpeechRecognitionUsageDescription'):
     value = info.get(key)
     require(isinstance(value, str) and bool(value.strip()) and '$' not in value,
-            'Project location/local-network purpose is missing or unresolved.')
+            f'Project {key} is missing or unresolved.')
     purposes[key] = value
+require('_remotepairing._tcp' in info.get('NSBonjourServices', []), 'Missing paired phone Bonjour service.')
+require(info.get('UIFileSharingEnabled') is True, 'USB setup transfer requires app file sharing.')
 info['MirageNativeDeviceBridge'] = 'enabled'
 output.write_bytes(plistlib.dumps(info))
 expected = {'CFBundleIdentifier': 'com.mirage.iphone', 'CFBundleShortVersionString': version,
             'CFBundleVersion': build, 'UIDeviceFamily': [1], 'UIBackgroundModes': modes,
-            'CFBundleSupportedPlatforms': ['iPhoneOS'], 'MirageNativeDeviceBridge': 'enabled', **purposes}
+            'CFBundleSupportedPlatforms': ['iPhoneOS'], 'MirageNativeDeviceBridge': 'enabled', 'NSBonjourServices': info['NSBonjourServices'],
+            'UIFileSharingEnabled': True, **purposes}
 expected_path.write_text(json.dumps(expected, indent=2) + '\n')
 PREPARE_METADATA_PY
 

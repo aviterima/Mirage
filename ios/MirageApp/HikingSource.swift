@@ -43,7 +43,7 @@ actor HikingSource {
     static let shared = HikingSource()
     private var cache: [String: (date: Date, elements: [OSMElement])] = [:]
     private var retryAfter: [String: Date] = [:]
-    private let endpoints = ["https://overpass-api.de/api/interpreter", "https://maps.mail.ru/osm/tools/overpass/api/interpreter"]
+    private let endpoints = ["https://maps.mail.ru/osm/tools/overpass/api/interpreter", "https://overpass-api.de/api/interpreter"]
     private let session: URLSession
 
     init(session: URLSession = .shared) { self.session = session }

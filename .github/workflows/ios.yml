@@ -12,7 +12,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: iphone-${{ github.ref }}
+  group: iphone-xcode26-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   swift-and-simulator:
@@ -20,6 +20,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - name: Select developer tools for the target Mac
+        run: bash ios/scripts/select-ci-xcode.sh
       - name: Toolchain identity
         run: |
           mkdir -p ios/build
@@ -78,6 +80,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - name: Select developer tools for the target Mac
+        run: bash ios/scripts/select-ci-xcode.sh
       - name: Install pinned Rust toolchain
         run: rustup toolchain install 1.90.0 --profile minimal
       - name: Bridge host tests

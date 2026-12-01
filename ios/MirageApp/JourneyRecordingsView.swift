@@ -73,7 +73,7 @@ struct JourneyRecordingsView: View {
                         }.buttonStyle(.bordered)
                     }.padding(.vertical, 4)
                 }
-                if !model.connected { Text("Connect the selected output in Device proof before replaying.").font(.caption) }
+                if !model.connected { Text("Open Setup and connect the selected output before replaying.").font(.caption) }
                 if model.running { Text("Stop the current output before replaying another recording.").font(.caption) }
             }
         }

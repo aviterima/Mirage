@@ -144,6 +144,35 @@ final class ItineraryPlaybackTests: XCTestCase {
         XCTAssertEqual(trip.coordinate, b)
     }
 
+    func testUpcomingEditsPreserveActiveCursorAndDiscardUndoWhenAnEditedLegStarts() throws {
+        let original = [leg(a,b,stay: 3), leg(b,c), leg(c,a)]
+        var trip = try ItineraryPlayback(legs: original, at: 0)
+        try trip.advance(to: 4)
+        XCTAssertEqual(trip.secondsUntilNextDeparture ?? -1, 9, accuracy: 0.0001)
+        try trip.togglePause(at: 4)
+        XCTAssertNil(trip.secondsUntilNextDeparture)
+        let position = trip.coordinate
+        try trip.updateUpcoming([leg(b,a)], after: 0, at: 100)
+        XCTAssertEqual(trip.coordinate, position)
+        XCTAssertTrue(trip.paused)
+        XCTAssertTrue(trip.canUndo)
+        try trip.undoEdit(at: 100)
+        XCTAssertEqual(trip.legs, original)
+        try trip.updateUpcoming([], after: 0, at: 100)
+        XCTAssertEqual(trip.legs.count, 1)
+        try trip.togglePause(at: 100)
+        try trip.advance(to: 109)
+        XCTAssertEqual(trip.phase, .arrived)
+        try trip.undoEdit(at: 110)
+        XCTAssertEqual(trip.index, 1)
+        XCTAssertEqual(trip.coordinate, b)
+        try trip.updateUpcoming([leg(c,b)], after: 1, at: 110)
+        try trip.advance(to: 121)
+        XCTAssertEqual(trip.index, 2)
+        XCTAssertFalse(trip.canUndo)
+        XCTAssertThrowsError(try trip.updateUpcoming([leg(c,a)], after: 1, at: 122))
+    }
+
     func testRejectBadLiveRoute() throws {
         var trip = try ItineraryPlayback(legs: [leg(a,b)], at: 0)
         XCTAssertThrowsError(try trip.append([leg(c,a)], at: 1))

@@ -1,0 +1,49 @@
+include: [project.yml]
+name: Mirage
+
+targets:
+  Mirage:
+    info:
+      properties:
+        MirageNativeDeviceBridge: $(MIRAGE_NATIVE_DEVICE_BRIDGE)
+    settings:
+      base:
+        MIRAGE_NATIVE_DEVICE_BRIDGE: disabled
+        "MIRAGE_NATIVE_DEVICE_BRIDGE[sdk=iphoneos*]": enabled
+        "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphoneos*]": $(inherited) MIRAGE_DEVICE_BRIDGE
+        "SWIFT_INCLUDE_PATHS[sdk=iphoneos*]": '$(inherited) "$(SRCROOT)/DeviceBridge/include"'
+        "HEADER_SEARCH_PATHS[sdk=iphoneos*]": '$(inherited) "$(SRCROOT)/DeviceBridge/include"'
+        "LIBRARY_SEARCH_PATHS[sdk=iphoneos*]": '$(inherited) "$(SRCROOT)/DeviceBridge/build/aarch64-apple-ios"'
+        "OTHER_LDFLAGS[sdk=iphoneos*]": $(inherited) -lmirage_device_bridge -framework Security -framework SystemConfiguration
+  Prepare This iPhone:
+    type: application
+    platform: macOS
+    deploymentTarget: "13.0"
+    sources:
+      - MacSetup/PreparePhone.swift
+      - path: scripts/prepare-developer-image.sh
+        buildPhase: resources
+      - path: MacSetup/USB-Third-Party-Notices.txt
+        buildPhase: resources
+    info:
+      path: MacSetup/Info.plist
+      properties:
+        CFBundleDisplayName: Prepare This iPhone
+        LSMinimumSystemVersion: "13.0"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.mirage.personal-usb-setup
+        ARCHS: arm64
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "-"
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) MIRAGE_PERSONAL_MAC
+        SWIFT_INCLUDE_PATHS: '$(inherited) "$(SRCROOT)/MacSetup/include"'
+        LIBRARY_SEARCH_PATHS: '$(inherited) "$(SRCROOT)/MacSetup/lib"'
+        OTHER_LDFLAGS: $(inherited) -lmirage_usb_setup -framework Security -framework SystemConfiguration
+schemes:
+  Prepare This iPhone:
+    build:
+      targets:
+        Prepare This iPhone: all
+    run:
+      config: Debug

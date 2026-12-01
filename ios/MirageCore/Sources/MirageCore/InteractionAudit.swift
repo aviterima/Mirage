@@ -2,22 +2,22 @@ import Foundation
 
 /// Only these categories can enter a diagnostic report. Coordinates, user text,
 /// pairing material and provider responses have no representation in the format.
-public enum ActivityCategory: String, Codable {
+public enum ActivityCategory: String, Codable, Sendable {
     case session, screen, output, recovery, search, plan, saved, stops, backup, recording, voice, marker
 }
 
-public enum ActivityResult: String, Codable {
+public enum ActivityResult: String, Codable, Sendable {
     case open, request, ready, active, interrupted, stop, pause, resume, load, edit, save, remove, move, mark
 }
 
-public struct ActivityEvent: Codable {
+public struct ActivityEvent: Codable, Sendable {
     public var time: Date
     public var category: ActivityCategory
     public var result: ActivityResult
     public var marker: UUID?
 }
 
-public struct InteractionAudit: Codable {
+public struct InteractionAudit: Codable, Sendable {
     public private(set) var events: [ActivityEvent] = []
     public private(set) var enabled = false
     public init() {}
