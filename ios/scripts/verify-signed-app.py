@@ -17,7 +17,7 @@ import zipfile
 
 BUNDLE = "com.mirage.iphone"
 METHODS = ("release-testing", "app-store-connect")
-BRIDGE_SYMBOLS = ("mirage_device_create", "mirage_device_connect", "mirage_device_set",
+BRIDGE_SYMBOLS = ("mirage_device_create", "mirage_device_connect", "mirage_device_connect_local", "mirage_device_set",
                   "mirage_device_clear", "mirage_device_destroy")
 
 

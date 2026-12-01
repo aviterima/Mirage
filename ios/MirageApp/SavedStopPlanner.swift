@@ -29,9 +29,9 @@ struct StopChoice: Identifiable, Equatable, Sendable {
 }
 
 enum PlannerField: Equatable, Identifiable {
-    case start, next, replace(String)
+    case start, next, replace(String), entrance(String)
     var id: String {
-        switch self { case .start: return "start"; case .next: return "next"; case .replace(let id): return id }
+        switch self { case .start: return "start"; case .next: return "next"; case .replace(let id): return id; case .entrance(let id): return "entrance-" + id }
     }
 }
 
@@ -115,6 +115,9 @@ final class SavedStopPlanner: ObservableObject {
         catch { if message != "Draft could not be saved." { message = "Draft could not be saved." } }
     }
 
+    var savedSource: SavedScenario? { original }
+    func markSaved(_ item: SavedScenario) { original = item; name = item.name }
+
     var needsRealStart: Bool { unresolvedRealStart }
     var complete: Bool { !unresolvedRealStart && (kind == .place ? stops.count == 1 : stops.count >= 2) }
     var sequenceName: String {
@@ -167,6 +170,8 @@ final class SavedStopPlanner: ObservableObject {
             if unresolvedRealStart { stops.insert(new, at: 0); unresolvedRealStart = false }
             else if stops.isEmpty { stops = [new] } else { stops[0] = new; invalidateIncoming(at: 1) }
         case .next: append(new)
+        case .entrance(let id):
+            setEntrance(new.point, for: id)
         case .replace(let id):
             guard let i = stops.firstIndex(where: { $0.id == id }) else { return }
             var edited = stops[i].stop
@@ -184,11 +189,13 @@ final class SavedStopPlanner: ObservableObject {
     func startPicker(_ field: PlannerField) { query = ""; cancelSearch(); picking = field }
 
     func remove(_ id: String) {
+        InteractionReport.shared.event(.stops, .remove)
         guard let index = stops.firstIndex(where: { $0.id == id }) else { return }
         stops.remove(at: index); invalidateIncoming(at: index); changed()
     }
 
     func move(_ id: String, by delta: Int) {
+        InteractionReport.shared.event(.stops, .move)
         guard let i = stops.firstIndex(where: { $0.id == id }), stops.indices.contains(i + delta) else { return }
         stops.swapAt(i, i + delta)
         for j in [i, i + 1, i + delta, i + delta + 1] { invalidateIncoming(at: j) }
@@ -196,6 +203,7 @@ final class SavedStopPlanner: ObservableObject {
     }
 
     func reverseStops() {
+        InteractionReport.shared.event(.stops, .edit)
         guard stops.count > 1 else { return }
         let old = stops
         stops.reverse()
@@ -211,9 +219,15 @@ final class SavedStopPlanner: ObservableObject {
     func update(_ item: StopChoice) {
         guard let i = stops.firstIndex(where: { $0.id == item.id }) else { return }
         let old = stops[i]; stops[i] = item
-        if old.stop.mode != item.stop.mode || old.point != item.point { invalidateIncoming(at: i) }
+        if old.stop.mode != item.stop.mode || old.point != item.point || old.stop.entrance != item.stop.entrance ||
+            old.stop.arriveByMillis != item.stop.arriveByMillis || old.stop.routingTransitPref != item.stop.routingTransitPref { invalidateIncoming(at: i) }
         if old.point != item.point { invalidateIncoming(at: i + 1) }
         changed()
+    }
+
+    func setEntrance(_ point: Coordinate?, for id: String) {
+        guard let i = stops.firstIndex(where: { $0.id == id }), point?.isValid != false else { return }
+        stops[i].stop.entrance = point; invalidateIncoming(at: i); changed()
     }
 
     func setDwell(_ minutes: Int, at index: Int) {
@@ -296,6 +310,7 @@ final class SavedStopPlanner: ObservableObject {
     }
 
     func searchOtherPlaces() {
+        InteractionReport.shared.event(.search, .request)
         let words = query.trimmingCharacters(in: .whitespacesAndNewlines)
         cancelSearch()
         guard words.count >= 2 else { message = "Enter a place, address or coordinates."; return }
@@ -325,13 +340,15 @@ final class SavedStopPlanner: ObservableObject {
         for dest in destinations {
             try Task.checkCancellation()
             let archive: ArchivedRoute
-            if let frozen = dest.stop.frozenRoute, dest.stop.mode != .transit, let first = frozen.points.first, let last = frozen.points.last,
+            if let frozen = dest.stop.frozenRoute, dest.stop.mode != .transit, dest.stop.mode != .fly, let first = frozen.points.first, let last = frozen.points.last,
                current.plannerMeters(to: first) < 200, (dest.stop.entrance ?? dest.point).plannerMeters(to: last) < 200 {
                 archive = try PlannerDirections.anchored(frozen, from: current)
             } else if let routeProvider {
                 archive = try await routeProvider(current, dest.stop)
             } else {
-                archive = try await PlannerDirections.route(from: current, to: dest.stop, departure: legDeparture)
+                var routing = dest.stop
+                if !routing.ownRoutingPreferences, routing.routingTransitPref == nil { routing.routingTransitPref = original?.transitPref }
+                archive = try await PlannerDirections.route(from: current, to: routing, departure: legDeparture)
             }
             let plannedLeg = leg((archive, dest))
             routes.append(archive); current = plannedLeg.endPoint ?? dest.point
@@ -341,6 +358,7 @@ final class SavedStopPlanner: ObservableObject {
     }
 
     func prepare() async throws -> [ItineraryLeg] {
+        InteractionReport.shared.event(.plan, .request)
         guard complete, kind != .place, let first = stops.first, !preparing else { throw PlannerIssue.incomplete }
         let edit = revision, dests = Array(stops.dropFirst())
         let fresh = !dests.contains { $0.stop.mode == .transit } || (preparedAt?.timeIntervalSinceNow ?? -1000) > -60
@@ -363,6 +381,7 @@ final class SavedStopPlanner: ObservableObject {
     }
 
     func load(_ item: SavedScenario, real: Coordinate?) {
+        InteractionReport.shared.event(.plan, .load)
         clear(); original = item; kind = item.kind; name = item.name; mode = item.travelMode; realism = item.realism
         departure = item.departureMillis.map { Date(timeIntervalSince1970: Double($0) / 1000) }
         if item.kind == .place {

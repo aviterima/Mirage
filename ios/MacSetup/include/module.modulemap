@@ -1,0 +1,4 @@
+module MirageUSBSetup {
+    header "MirageUSBSetup.h"
+    export *
+}

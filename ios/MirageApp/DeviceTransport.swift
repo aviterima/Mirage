@@ -21,8 +21,12 @@ final class DeviceTransport: LocationOutput, @unchecked Sendable {
     }
 
     private let pairingRecordURL: URL
-    private let host: String
-    private let port: UInt16
+    private struct Endpoint: Sendable {
+        let host: String
+        let port: UInt16
+        let localScope: UInt32?
+    }
+    private let tunnel: Endpoint?
     private let queue = DispatchQueue(label: "com.mirage.device-requests", qos: .userInitiated)
 
     #if MIRAGE_DEVICE_BRIDGE
@@ -33,14 +37,42 @@ final class DeviceTransport: LocationOutput, @unchecked Sendable {
 
     init(pairingRecordURL: URL, host: String, port: UInt16) {
         self.pairingRecordURL = pairingRecordURL
-        self.host = host
-        self.port = port
+        self.tunnel = Endpoint(host: host, port: port, localScope: nil)
+    }
+
+    init(directPairingRecordURL: URL) {
+        self.pairingRecordURL = directPairingRecordURL
+        self.tunnel = nil
     }
 
     func connect() async throws {
+        #if MIRAGE_DEVICE_BRIDGE
+        if let tunnel {
+            try await establish(tunnel)
+            return
+        }
+        do {
+            let candidates = try await PhoneServiceDiscovery.resolve()
+            for candidate in candidates {
+                try Task.checkCancellation()
+                let endpoint = Endpoint(host: candidate.address.numericHost, port: candidate.port, localScope: candidate.address.scope)
+                do { try await establish(endpoint); return }
+                catch DeviceTransportError.connectionFailed { continue }
+                catch DeviceTransportError.timedOut { continue }
+            }
+            throw LocationConnectionUnavailable("The paired developer service did not accept a direct connection on this iPhone.")
+        } catch {
+            throw LocationConnectionUnavailable(error.localizedDescription + " Direct output remains unverified. Retry or select a configured tunnel in Setup.")
+        }
+        #else
+        throw DeviceTransportError.notBuilt
+        #endif
+    }
+
+    #if MIRAGE_DEVICE_BRIDGE
+    private func establish(_ endpoint: Endpoint) async throws {
         try await perform {
-            #if MIRAGE_DEVICE_BRIDGE
-            guard self.pairingRecordURL.isFileURL, self.port > 0 else {
+            guard self.pairingRecordURL.isFileURL, endpoint.port > 0 else {
                 throw DeviceTransportError.invalidSetup
             }
             if self.nativeHandle == nil { self.nativeHandle = mirage_device_create() }
@@ -57,18 +89,19 @@ final class DeviceTransport: LocationOutput, @unchecked Sendable {
                 throw DeviceTransportError.invalidPairing
             }
             try PrivateFiles.validateRemotePairing(pairing)
-            let status = self.host.withCString { hostPointer in
-                pairing.withUnsafeBytes { bytes in
-                    mirage_device_connect(handle, hostPointer, self.port,
-                        bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count)
+            let status = endpoint.host.withCString { hostPointer in
+                pairing.withUnsafeBytes { bytes -> Int32 in
+                    let pointer = bytes.bindMemory(to: UInt8.self).baseAddress
+                    if let scope = endpoint.localScope {
+                        return mirage_device_connect_local(handle, hostPointer, endpoint.port, scope, pointer, bytes.count)
+                    }
+                    return mirage_device_connect(handle, hostPointer, endpoint.port, pointer, bytes.count)
                 }
             }
             try DeviceTransportError.check(status)
-            #else
-            throw DeviceTransportError.notBuilt
-            #endif
         }
     }
+    #endif
 
     func send(_ coordinate: Coordinate) async throws {
         try await perform {
@@ -82,15 +115,27 @@ final class DeviceTransport: LocationOutput, @unchecked Sendable {
     }
 
     func clear() async throws {
+        #if MIRAGE_DEVICE_BRIDGE
+        do { try await clearNative() }
+        catch DeviceTransportError.notConnected where tunnel == nil {
+            // The previous direct socket dropped. Rediscover this iPhone and
+            // authenticate again before issuing clear, without sending a position.
+            try await connect()
+            try await clearNative()
+        }
+        #else
+        throw DeviceTransportError.notBuilt
+        #endif
+    }
+
+    #if MIRAGE_DEVICE_BRIDGE
+    private func clearNative() async throws {
         try await perform {
-            #if MIRAGE_DEVICE_BRIDGE
             guard let handle = self.nativeHandle else { throw DeviceTransportError.notConnected }
             try DeviceTransportError.check(mirage_device_clear(handle))
-            #else
-            throw DeviceTransportError.notBuilt
-            #endif
         }
     }
+    #endif
 
     private func perform(_ operation: @escaping @Sendable () throws -> Void) async throws {
         // Cancellation does not abandon a command already submitted to a device.

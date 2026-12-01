@@ -68,6 +68,14 @@ struct PlannerPlacePicker: View {
                     }
                 }
             }
+            .task(id: planner.query) {
+                let typed = planner.query.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard typed.count >= 3, SavedStopPlanner.parseCoordinate(typed) == nil else { return }
+                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+                guard planner.query.trimmingCharacters(in: .whitespacesAndNewlines) == typed,
+                      !planner.searching, planner.remoteMatches.isEmpty else { return }
+                planner.searchOtherPlaces()
+            }
             .navigationTitle(fieldTitle).navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
         }
@@ -99,6 +107,14 @@ struct PlannerStopEditor: View {
                     LabeledContent("Average speed (mph)") {
                         TextField("Speed", text: $speed).keyboardType(.decimalPad).multilineTextAlignment(.trailing)
                             .voiceInput($speed, field: "speed", input: .quantity)
+                    }
+                    if item.stop.mode == .transit {
+                        Picker("Transit type", selection: $item.stop.routingTransitPref) {
+                            Text("Any transit").tag(nil as String?)
+                            ForEach(["BUS", "SUBWAY", "TRAM", "TRAIN", "RAIL", "FERRY"], id: \.self) {
+                                Text($0.capitalized).tag(Optional($0))
+                            }
+                        }
                     }
                     Picker("Motion", selection: $item.stop.routingRealism) {
                         Text("Trip default").tag(nil as Realism?)

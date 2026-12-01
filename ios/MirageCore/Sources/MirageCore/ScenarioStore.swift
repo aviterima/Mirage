@@ -35,8 +35,10 @@ public actor ScenarioStore {
     /// Read/modify/write stays inside this actor without suspension. A stale UI cache
     /// cannot erase another saved item, and a corrupt existing file is never replaced.
     @discardableResult
-    public func append(_ item: SavedScenario) throws -> [SavedScenario] {
-        let items = try load() + [item]
+    public func append(_ item: SavedScenario, requireUniqueName: Bool = false) throws -> [SavedScenario] {
+        var items = try load()
+        if requireUniqueName { try checkName(item.name, against: items) }
+        items.append(item)
         try save(items)
         return items
     }
@@ -47,10 +49,22 @@ public actor ScenarioStore {
         guard items.indices.contains(index), items[index] == expected else {
             throw BackupError.invalid("The saved item changed. Open it again and retry.")
         }
-        if let replacement { items[index] = replacement }
+        if let replacement {
+            if expected.name != replacement.name {
+                try checkName(replacement.name, against: items.enumerated().compactMap { $0.offset == index ? nil : $0.element })
+            }
+            items[index] = replacement
+        }
         else { items.remove(at: index) }
         try save(items)
         return items
+    }
+
+    private func checkName(_ candidate: String, against items: [SavedScenario]) throws {
+        let name = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+        if items.contains(where: { $0.name.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(name) == .orderedSame }) {
+            throw SavedLibraryError.nameInUse
+        }
     }
 
     @discardableResult
@@ -61,4 +75,9 @@ public actor ScenarioStore {
     }
 
     public func exportBackup() throws -> Data { try BackupCodec.encode(load()) }
+}
+
+public enum SavedLibraryError: LocalizedError {
+    case nameInUse
+    public var errorDescription: String? { "That name is already saved. Choose another name or edit the existing item." }
 }

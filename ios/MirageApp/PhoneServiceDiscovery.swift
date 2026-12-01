@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import SwiftUI
+import MirageCore
 
 extension ProofModel {
     func receiveUSBSetup(showResultIfAbsent: Bool = false) {
@@ -38,27 +39,32 @@ extension ProofModel {
     }
 }
 
-/// A single user-requested DNS-SD browse. Only a port advertised on an address
-/// assigned to this iPhone can be returned. The tunnel host is never discovered.
-private final class PhoneServiceDiscovery: NSObject, NetServiceBrowserDelegate, NetServiceDelegate {
+/// A DNS-SD browse scoped to the Remote Pairing service type. Resolved remote
+/// records never cause a TCP connection. Selection intersects them with the
+/// interfaces present on this iPhone at the end of the browse.
+final class PhoneServiceDiscovery: NSObject, NetServiceBrowserDelegate, NetServiceDelegate {
     private let browser = NetServiceBrowser()
     private var resolving: [NetService] = []
-    private var localServices: [String: UInt16] = [:]
+    private var records: [String: [PhoneServiceEndpoint]] = [:]
     private var expiration: DispatchWorkItem?
-    private var finished: ((Result<UInt16, DiscoveryFailure>) -> Void)?
+    private var finished: ((Result<[PhoneServiceEndpoint], Error>) -> Void)?
 
-    enum DiscoveryFailure: LocalizedError {
-        case denied, missing, ambiguous
-        var errorDescription: String? {
-            switch self {
-            case .denied: return "Bonjour discovery failed. Check Mirage’s Local Network access in Settings, or enter the service port manually."
-            case .missing: return "This iPhone did not advertise a Remote Pairing service. Check Wi-Fi and device setup, then try again or enter the service port."
-            case .ambiguous: return "This iPhone advertised more than one Remote Pairing port. Use the port from device setup."
-            }
-        }
+    enum Failure: LocalizedError {
+        case denied
+        var errorDescription: String? { "Bonjour discovery failed. Check Mirage’s Local Network access in Settings." }
     }
 
-    func start(completion: @escaping (Result<UInt16, DiscoveryFailure>) -> Void) {
+    @MainActor static func resolve() async throws -> [PhoneServiceEndpoint] {
+        let lookup = PhoneServiceDiscovery()
+        defer { lookup.cancel() }
+        let endpoints: [PhoneServiceEndpoint] = try await withCheckedThrowingContinuation { continuation in
+            lookup.start { continuation.resume(with: $0) }
+        }
+        try Task.checkCancellation()
+        return endpoints
+    }
+
+    func start(completion: @escaping (Result<[PhoneServiceEndpoint], Error>) -> Void) {
         cancel()
         finished = completion
         browser.delegate = self
@@ -79,17 +85,13 @@ private final class PhoneServiceDiscovery: NSObject, NetServiceBrowserDelegate, 
             service.stop()
         }
         resolving.removeAll()
-        localServices.removeAll()
+        records.removeAll()
     }
 
     private func finishSearch() {
         guard let callback = finished else { return }
-        let result: Result<UInt16, DiscoveryFailure>
-        let ports = Set(localServices.values)
-        if let port = ports.first {
-            result = ports.count == 1 ? .success(port) : .failure(.ambiguous)
-        } else {
-            result = .failure(.missing)
+        let result = Result {
+            try PhoneServiceEndpoint.select(advertised: records.values.flatMap { $0 }, interfaces: Self.interfaces())
         }
         cancel()
         callback(result)
@@ -98,12 +100,10 @@ private final class PhoneServiceDiscovery: NSObject, NetServiceBrowserDelegate, 
     func netServiceBrowser(_ browser: NetServiceBrowser, didNotSearch errorDict: [String: NSNumber]) {
         guard let callback = finished else { return }
         cancel()
-        callback(.failure(.denied))
+        callback(.failure(Failure.denied))
     }
 
     func netServiceBrowser(_ browser: NetServiceBrowser, didFind service: NetService, moreComing: Bool) {
-        // Resolving a DNS-SD record is a local name-service operation. No
-        // connections are made to the advertised devices.
         guard finished != nil, resolving.count < 64 else { return }
         resolving.append(service)
         service.delegate = self
@@ -111,7 +111,7 @@ private final class PhoneServiceDiscovery: NSObject, NetServiceBrowserDelegate, 
     }
 
     func netServiceBrowser(_ browser: NetServiceBrowser, didRemove service: NetService, moreComing: Bool) {
-        localServices.removeValue(forKey: service.name)
+        records.removeValue(forKey: service.name)
         for old in resolving where old.name == service.name {
             old.delegate = nil
             old.stop()
@@ -120,46 +120,58 @@ private final class PhoneServiceDiscovery: NSObject, NetServiceBrowserDelegate, 
     }
 
     func netServiceDidResolveAddress(_ service: NetService) {
-        guard finished != nil, resolving.contains(where: { $0 === service }), let port = UInt16(exactly: service.port), port > 0 else { return }
-        let own = Self.ownInterfaceAddresses()
-        let local = (service.addresses ?? []).contains { data in
-            data.withUnsafeBytes { buffer in
-                guard buffer.count >= MemoryLayout<sockaddr>.size,
-                      let address = buffer.baseAddress?.assumingMemoryBound(to: sockaddr.self),
-                      let key = Self.addressKey(address, available: buffer.count) else { return false }
-                return own.contains(key)
+        guard finished != nil, resolving.contains(where: { $0 === service }),
+              let port = UInt16(exactly: service.port), port > 0 else { return }
+        records[service.name] = (service.addresses ?? []).compactMap { bytes in
+            bytes.withUnsafeBytes { buffer -> PhoneServiceEndpoint? in
+                guard let raw = buffer.baseAddress,
+                      let address = Self.parse(raw, count: buffer.count) else { return nil }
+                return PhoneServiceEndpoint(address: address, port: port)
             }
         }
-        if local { localServices[service.name] = port }
-        else { localServices.removeValue(forKey: service.name) }
     }
 
-    private static func ownInterfaceAddresses() -> Set<Data> {
+    private static func interfaces() -> Set<PhoneServiceAddress> {
         var first: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&first) == 0, let first else { return [] }
         defer { freeifaddrs(first) }
-        var result: Set<Data> = []
+        var result: Set<PhoneServiceAddress> = []
         var cursor: UnsafeMutablePointer<ifaddrs>? = first
         while let entry = cursor {
-            let record = entry.pointee
-            cursor = record.ifa_next
-            guard record.ifa_flags & UInt32(IFF_UP) != 0,
-                  record.ifa_flags & UInt32(IFF_LOOPBACK) == 0,
-                  let address = record.ifa_addr,
-                  let key = addressKey(address, available: Int(address.pointee.sa_len)) else { continue }
-            result.insert(key)
+            let item = entry.pointee
+            cursor = item.ifa_next
+            guard item.ifa_flags & UInt32(IFF_UP) != 0,
+                  item.ifa_flags & UInt32(IFF_LOOPBACK) == 0,
+                  let raw = item.ifa_addr,
+                  let address = parse(UnsafeRawPointer(raw), count: Int(raw.pointee.sa_len),
+                                      interface: if_nametoindex(item.ifa_name)) else { continue }
+            result.insert(address)
         }
         return result
     }
 
-    private static func addressKey(_ address: UnsafePointer<sockaddr>, available: Int) -> Data? {
-        switch Int32(address.pointee.sa_family) {
-        case AF_INET where available >= MemoryLayout<sockaddr_in>.size:
-            var ip = UnsafeRawPointer(address).loadUnaligned(as: sockaddr_in.self).sin_addr
-            return withUnsafeBytes(of: &ip) { Data($0) }
-        case AF_INET6 where available >= MemoryLayout<sockaddr_in6>.size:
-            var ip = UnsafeRawPointer(address).loadUnaligned(as: sockaddr_in6.self).sin6_addr
-            return withUnsafeBytes(of: &ip) { Data($0) }
+    private static func parse(_ raw: UnsafeRawPointer, count: Int, interface: UInt32 = 0) -> PhoneServiceAddress? {
+        guard count >= MemoryLayout<sockaddr>.size else { return nil }
+        let header = raw.loadUnaligned(as: sockaddr.self)
+        guard Int(header.sa_len) <= count else { return nil }
+        switch Int32(header.sa_family) {
+        case AF_INET where Int(header.sa_len) >= MemoryLayout<sockaddr_in>.size:
+            var ip = raw.loadUnaligned(as: sockaddr_in.self).sin_addr
+            return withUnsafeBytes(of: &ip) { PhoneServiceAddress(bytes: Array($0)) }
+        case AF_INET6 where Int(header.sa_len) >= MemoryLayout<sockaddr_in6>.size:
+            var socket = raw.loadUnaligned(as: sockaddr_in6.self)
+            var bytes = withUnsafeBytes(of: &socket.sin6_addr) { Array($0) }
+            var scope = socket.sin6_scope_id
+            if bytes[0] == 0xfe && bytes[1] & 0xc0 == 0x80 {
+                // Darwin may embed the interface index in the second 16-bit word.
+                let embedded = UInt32(bytes[2]) << 8 | UInt32(bytes[3])
+                let zones = Set([scope, interface, embedded].filter { $0 != 0 })
+                guard zones.count <= 1 else { return nil }
+                scope = zones.first ?? 0
+                bytes[2] = 0
+                bytes[3] = 0
+            }
+            return PhoneServiceAddress(bytes: bytes, scope: scope)
         default: return nil
         }
     }
@@ -177,7 +189,8 @@ struct PhoneServiceDiscoveryButton: View {
                 search = nil
                 guard model.canEditDeviceSetup else { return }
                 switch result {
-                case .success(let port):
+                case .success(let endpoints):
+                    guard let port = endpoints.first?.port else { return }
                     model.port = String(port)
                     model.setupChanged()
                     model.setupNotice = "Found this iPhone’s Remote Pairing port (\(port))."

@@ -27,6 +27,13 @@ public protocol LocationOutput: Sendable {
     func clear() async throws
 }
 
+/// The adapter rejected a fresh connection before it could submit a coordinate.
+public struct LocationConnectionUnavailable: LocalizedError, Sendable {
+    public let message: String
+    public init(_ message: String) { self.message = message }
+    public var errorDescription: String? { message }
+}
+
 public enum LocationOutputState: String, Sendable {
     case disconnected, connecting, ready, sending, active, clearing
     case awaitingRealLocation, restored, recoveryNeeded
@@ -116,6 +123,12 @@ public actor LocationOutputSession {
                 message = "Connected for recovery. Use Stop, then verify a fresh real location."
             } else {
                 message = output.capabilities.mode == .preview ? "Preview ready. No device output." : "Connected. Device output is not yet verified."
+            }
+        } catch let error as LocationConnectionUnavailable where !recoveryOnly {
+            if token == generation {
+                state = .disconnected
+                needsRecovery = false
+                message = error.localizedDescription
             }
         } catch {
             if token == generation { fail("Connection failed: \(error.localizedDescription)") }

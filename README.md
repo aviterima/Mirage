@@ -1,6 +1,6 @@
-# iPhone engineering candidate — 26 October 2026
+# Mirage
 
-The owner authorized an iPhone edition with device output. Native proof code, a portable Swift core, Android backup interchange and a pinned experimental developer-service transport are under `ios/`. **74 tests and both simulator and unsigned device builds passed.** See the [specification](docs/IPHONE_IMPLEMENTATION_2026-10-26.md), [conditional macOS build-host reference](docs/IPHONE_MAC_SETUP.md) and [validation record](docs/IPHONE_VALIDATION_2026-10-26.md). The owner corrected the hardware context on 27 October 2026: no Mac; available devices are an iPad and a Windows Surface. The target remains iPhone 16 Pro Max showing iOS 26.6.1. A signing, installation and device-preparation route compatible with that equipment remains to be established. Hosted macOS CI does not imply owner Mac access. Signing and physical output verification remain unrun. This is not a signed iPhone release or complete Android feature parity. The iPhone-view-only statements in historical sections describe the earlier Android scope.
+The Android reference for the iPhone port is version 0.20.0, build 47, tagged `android-0.20.0-test-20261114`. The iPhone 0.3 development branch contains the map planner, itinerary engine, saved library, recordings, voice input and Mac setup assistant. The iPhone hardware target is a stock iPhone 17 Pro running iOS 26.6.2. Signed installation, standalone movement observed by another app, and restoration on that OS require physical acceptance. [iPhone development and validation](ios/README.md)
 
 # Mirage 0.19.1 — direct current-location selection
 
@@ -154,9 +154,7 @@ harness** — not a toy mock-location app that drifts or drops out mid-test.
 
 ## iPhone
 
-Mirage **never spoofs an iPhone.** An iPhone can *view* the Android's spoofed location
-through **Google Maps location sharing** — the Android shares its live (mocked)
-location and the iPhone sees it in Google Maps. No iOS tooling, no jailbreak.
+The native iPhone project is under `ios/`. The historical Android sharing workflow remains available. [iPhone edition](ios/README.md)
 
 ## Scope & principles
 

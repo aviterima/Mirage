@@ -1,5 +1,8 @@
 import AppKit
 import SwiftUI
+#if MIRAGE_PERSONAL_MAC
+import MirageUSBSetup
+#endif
 
 @main
 struct PreparePhoneApp: App {
@@ -42,10 +45,15 @@ private struct SetupView: View {
         guard !running else { return }
         running = true
         status = ""
+        #if !MIRAGE_PERSONAL_MAC
         let executable = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/mirage-usb-setup")
         let archive = ipa
+        #endif
         Task {
             let code = await Task.detached(priority: .userInitiated) {
+                #if MIRAGE_PERSONAL_MAC
+                return mirage_prepare_personal_iphone()
+                #else
                 let process = Process()
                 process.executableURL = executable
                 process.arguments = archive.map { [$0.path] } ?? []
@@ -54,6 +62,7 @@ private struct SetupView: View {
                 do { try process.run() } catch { return Int32(-1) }
                 process.waitUntilExit()
                 return process.terminationReason == .exit ? process.terminationStatus : Int32(-1)
+                #endif
             }.value
             running = false
             finished = code == 0 || (20...22).contains(code)

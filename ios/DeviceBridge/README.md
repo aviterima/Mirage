@@ -101,20 +101,30 @@ bytes, and rejects configuration replacement while a connection is alive.
 
 ## Device setup
 
-Owner equipment correction, 27 October 2026: **no Mac; iPad and Windows Surface**.
-The Mac commands below are conditional reference procedures for a separately
-available build/setup host, not the owner's default workflow. A signing,
-installation and developer-service setup path compatible with the owner's
-equipment remains to be established. Successful hosted macOS CI does not close
-that gap.
+The current physical acceptance target is Erika’s iPhone 17 Pro running iOS 26.6.2.
+Both connection methods require a trusted Remote Pairing record, Developer Mode,
+and a compatible Apple developer image.
 
-The identified acceptance target is **iPhone 16 Pro Max on iOS 26.6.1**. This is an
-unverified target, not a support claim. The sole device path is verified Remote
-Pairing over a reachable loopback VPN endpoint. The app accepts a numeric IPv4/IPv6
-address and Remote Pairing port; `10.7.0.1:49152` is an upstream setup example,
-not a guaranteed endpoint. Enter the address and current port supplied by the
-installed setup. `_remotepairing._tcp.` service discovery can establish the port;
-Mirage does not perform discovery, install a VPN, or provision trust.
+* **Direct to this iPhone** is the default on a fresh installation. Mirage browses
+  Bonjour for the Remote Pairing service on Wi-Fi, matches the resolved numeric
+  addresses to the iPhone’s current interfaces and rejects conflicting ports.
+  For IPv6 link-local addresses it requires a matching interface scope. Both
+  TCP connections bind the source to the selected local address before connecting
+  to that same address. The app resolves the endpoint again for a new session and
+  when Stop needs to recover a dropped connection. Discovered addresses stay in
+  memory. The iOS developer service may reject an ordinary connection originating
+  on the iPhone. This path requires physical verification on the target.
+* **Configured tunnel** retains prior manual setup. Select it in Setup and enter
+  the tunnel’s numeric device address and current Remote Pairing port. The
+  **Find this iPhone’s service port** button matches local Bonjour advertisements.
+  The app leaves installation and activation of an external tunnel to its owner.
+  The example address and port are `10.7.0.1:49152`.
+
+The Mac setup assistant can deliver the pairing file through the phone’s shared
+Documents folder. Mirage validates and moves it into protected private storage.
+With compatible Xcode available, the assistant requests Apple’s developer image
+through CoreDevice and checks the same USB-connected iPhone for developer-service
+availability. Pairing and image setup can succeed independently.
 
 [SideInstaller's maintainer notes](https://github.com/FrizzleM/SideInstaller/blob/main/NOTES.md#ios-264-lockdownd-hangs-up-on-loopback-connections)
 document lockdown loopback failures beginning at iOS 26.4 and distinguish their own
@@ -125,12 +135,11 @@ continuity and CarPlay remain unverified.
 
 Before connecting, the phone needs an authorized signed app installation,
 [Developer Mode](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device),
-an already trusted Remote Pairing record, working loopback networking, and an
+an already trusted Remote Pairing record, a reachable same-phone service or configured tunnel, and an
 OS-compatible developer image that exposes `com.apple.instruments.dtservicehub`.
 [StikJIT's developer-image documentation](https://github.com/StikDebug/StikJIT/blob/main/INTEGRATION.md#built-in-stikjit-keep-the-ddi-cache-in-the-helper)
 describes the iOS 26.4+ change to a five-file cryptex DDI, including cryptex info and
-a root hash, and preparation per boot. Mirage requires that preparation externally;
-it does not download, personalize, or install a DDI. These developer-service
+a root hash, and preparation per boot. Xcode selects and prepares the Apple image via the Mac assistant. These developer-service
 prerequisites do not imply that location output needs JIT or its special entitlements.
 
 The imported plist must have these exact types:
@@ -152,7 +161,7 @@ to the returned service error. Network/protocol failures remain `4`, timeouts `7
 ### External pairing and image preparation
 
 The pinned upstream CLI supplies a USB route to create and export the required
-file; Mirage itself only verifies it. The commands below are source-backed setup
+file when preparing the phone manually. The commands below are source-backed setup
 instructions, **not executed or hardware-validated by this project**. Use a Mac
 with full Xcode, compatible device support assets, Rust/C build prerequisites, and
 the phone unlocked and trusted over USB. Connect only the intended phone: this CLI
@@ -202,9 +211,8 @@ That path is the upstream example; use the actual compatible asset path for the
 installed Xcode. The [pinned cryptex command](https://github.com/jkcoxson/idevice/blob/26a28f6a46b5d85a28043c2e62febfa394c8b0a6/tools/src/cryptexd.rs)
 personalizes/installs the DDI through USB and requires its Apple service/network
 prerequisites. This project has not validated the command or asset compatibility
-on 26.6.1. After preparation, configure the phone's loopback VPN endpoint and its
-current Remote Pairing service port in Mirage. A pairing success over USB does
-not prove the later loopback tunnel or location service works.
+on Erika’s OS. After preparation, test Direct to this iPhone with USB disconnected.
+A configured tunnel is available as a separate fallback if direct access fails.
 
 ### External loopback and service discovery
 
@@ -242,8 +250,8 @@ LocalDevVPN's Device IP. Do not use a similarly named phone or assume that the
 example port `49152` has been discovered. If no service appears or the intended
 device cannot be identified, the endpoint prerequisite is unresolved. A VPN
 connected indicator and a Bonjour resolution are preliminary checks only; the
-physical matrix must still verify RemotePairing, DVT output and restoration on
-iPhone 16 Pro Max / iOS 26.6.1. No VPN installation or owner-device connection was
+physical matrix must still verify Remote Pairing, DVT output and restoration on
+iPhone 17 Pro / iOS 26.6.2. No VPN installation or owner-device connection was
 performed by this project.
 
 The app supplies an app-private, excluded-from-backup, protected local pairing

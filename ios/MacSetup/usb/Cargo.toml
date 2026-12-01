@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+[lib]
+crate-type = ["rlib", "staticlib"]
+
 [dependencies]
 idevice = { git = "https://github.com/jkcoxson/idevice", rev = "26a28f6a46b5d85a28043c2e62febfa394c8b0a6", default-features = false, features = ["ring", "usbmuxd", "house_arrest", "installation_proxy", "remote_pairing"] }
 tokio = { version = "1", features = ["rt", "time", "macros", "sync"] }

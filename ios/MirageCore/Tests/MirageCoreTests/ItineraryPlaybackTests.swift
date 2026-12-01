@@ -51,6 +51,15 @@ final class ItineraryPlaybackTests: XCTestCase {
         XCTAssertEqual(drive.coordinate.lat, b.lat, accuracy: 0.000001)
         try drive.advance(to: 100)
         XCTAssertEqual(drive.coordinate, c)
+        let busy = ItineraryLeg(name: "Busy", points: [a,b,c], travelSeconds: 100,
+                                mode: .drive, realism: .busy, segments: segments)
+        var traffic = try ItineraryPlayback(legs: [busy], at: 0)
+        try traffic.advance(to: 32)
+        let stopped = traffic.coordinate
+        try traffic.advance(to: 40)
+        XCTAssertEqual(stopped, traffic.coordinate)
+        try traffic.advance(to: 50)
+        XCTAssertGreaterThan(traffic.coordinate.lat, stopped.lat)
         let walk = ItineraryLeg(name: "Walk", points: [a,b], travelSeconds: 400, mode: .walk, realism: .busy)
         var moving = try ItineraryPlayback(legs: [walk], at: 0)
         try moving.advance(to: 197)
@@ -59,6 +68,31 @@ final class ItineraryPlaybackTests: XCTestCase {
         XCTAssertEqual(moving.coordinate, atStop)
         try moving.advance(to: 202)
         XCTAssertGreaterThan(moving.coordinate.lat, atStop.lat)
+    }
+
+    func testManualDriveOffsetIsLiveAndDoesNotAccelerateAnUpcomingStayOrWalk() throws {
+        let start = Coordinate(lat: 35, lng: -110), end = Coordinate(lat: 35.001, lng: -110)
+        let distance = RoutePlayback.distance(start, end)
+        let referenceSeconds = distance / (25 * 0.44704)
+        let drive = ItineraryLeg(name: "Road", points: [start,end], travelSeconds: referenceSeconds,
+                                 dwellSeconds: 12, mode: .drive)
+        let walk = ItineraryLeg(name: "Walk", points: [end,c], travelSeconds: 100, mode: .walk)
+        var trip = try ItineraryPlayback(legs: [drive,walk], at: 0)
+        try trip.advance(to: 2)
+        let previous = trip.coordinate
+        try trip.setDriveTiming(useEstimate: false, offsetMph: 15, at: 2)
+        XCTAssertEqual(trip.coordinate, previous)
+        // A 25 mph routing estimate maps to a 30 mph estimated road class.
+        let finish = 2 + (referenceSeconds-2) * 25/45
+        try trip.advance(to: finish+1)
+        XCTAssertEqual(trip.phase, .staying)
+        XCTAssertEqual(trip.remainingStay, 11, accuracy: 0.00001)
+        try trip.advance(to: finish+22)
+        XCTAssertEqual(trip.index, 1)
+        XCTAssertEqual(trip.legProgress, 0.1, accuracy: 0.00001)
+        let restored = try ItineraryPlayback(legs: [drive,walk], restoring: trip.cursor, at: 0)
+        XCTAssertFalse(restored.usesDriveEstimate)
+        XCTAssertEqual(restored.driveOffsetMph,15)
     }
 
     func testIndoorArrivalUsesDoorForEntryAndFollowingDeparture() throws {

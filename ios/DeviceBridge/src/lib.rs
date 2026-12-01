@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use std::{
     ffi::{CStr, c_char},
     future::Future,
-    net::{IpAddr, SocketAddr},
+    net::{IpAddr, SocketAddr, SocketAddrV6},
     sync::mpsc::{SyncSender, sync_channel},
     thread::JoinHandle,
     time::Duration,
@@ -37,10 +37,61 @@ const DEVELOPER_SERVICE_UNAVAILABLE: i32 = 11;
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_PAIRING_BYTES: usize = 1024 * 1024;
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct Endpoint {
+    socket: SocketAddr,
+    same_phone: bool,
+}
+
+impl Endpoint {
+    fn parse(host: &str, port: u16, scope: u32, same_phone: bool) -> Option<Self> {
+        let ip: IpAddr = host.parse().ok()?;
+        if same_phone && (ip.is_unspecified() || ip.is_multicast() || ip.is_loopback()) {
+            return None;
+        }
+        let socket = match ip {
+            IpAddr::V4(v4) if scope == 0 && (!same_phone || !v4.is_broadcast()) => {
+                SocketAddr::new(ip, port)
+            }
+            IpAddr::V6(v6)
+                if (!same_phone && scope == 0)
+                    || (same_phone
+                        && v6.to_ipv4_mapped().is_none()
+                        && v6.is_unicast_link_local() == (scope > 0)) =>
+            {
+                SocketAddr::V6(SocketAddrV6::new(v6, port, 0, scope))
+            }
+            _ => return None,
+        };
+        Some(Self { socket, same_phone })
+    }
+
+    async fn connect(self, port: u16) -> Result<tokio::net::TcpStream, i32> {
+        let mut remote = self.socket;
+        remote.set_port(port);
+        if !self.same_phone {
+            return tokio::net::TcpStream::connect(remote)
+                .await
+                .map_err(|_| CONNECTION_FAILED);
+        }
+        // Bind anew for both connections. If Wi-Fi changed since Bonjour, a
+        // stale target address must never turn into a connection to another host.
+        let socket = if remote.is_ipv4() {
+            tokio::net::TcpSocket::new_v4()
+        } else {
+            tokio::net::TcpSocket::new_v6()
+        }
+        .map_err(|_| CONNECTION_FAILED)?;
+        let mut local = remote;
+        local.set_port(0);
+        socket.bind(local).map_err(|_| CONNECTION_FAILED)?;
+        socket.connect(remote).await.map_err(|_| CONNECTION_FAILED)
+    }
+}
+
 // No Debug derive: a pairing record contains private keys.
 struct Provider {
-    address: IpAddr,
-    remote_pairing_port: u16,
+    endpoint: Endpoint,
     pairing: RpPairingFile,
     pairing_digest: [u8; 32],
 }
@@ -111,8 +162,7 @@ fn parse_pairing(bytes: &[u8]) -> Result<RpPairingFile, i32> {
 
 enum Command {
     Connect {
-        address: IpAddr,
-        port: u16,
+        endpoint: Endpoint,
         pairing: Zeroizing<Vec<u8>>,
     },
     Set {
@@ -180,10 +230,10 @@ async fn connected(
     receiver: &mut UnboundedReceiver<Request>,
 ) -> bool {
     let transport = bounded_status(async {
-        let endpoint = SocketAddr::new(provider.address, provider.remote_pairing_port);
-        let stream = tokio::net::TcpStream::connect(endpoint)
-            .await
-            .map_err(|_| CONNECTION_FAILED)?;
+        let stream = provider
+            .endpoint
+            .connect(provider.endpoint.socket.port())
+            .await?;
         let mut client = RemotePairingClient::new(RpPairingSocket::new(stream), "Mirage");
         client
             .attempt_pair_verify()
@@ -202,10 +252,7 @@ async fn connected(
         if tunnel_port == 0 {
             return Err(CONNECTION_FAILED);
         }
-        let tunnel_stream =
-            tokio::net::TcpStream::connect(SocketAddr::new(provider.address, tunnel_port))
-                .await
-                .map_err(|_| CONNECTION_FAILED)?;
+        let tunnel_stream = provider.endpoint.connect(tunnel_port).await?;
         let (tunnel, info) = tls_tunnel::connect(tunnel_stream, client.encryption_key()).await?;
         let rsd_port = info.rsd_port;
         let mut adapter =
@@ -293,18 +340,13 @@ async fn connected(
                 let result = bounded(location.clear(), CLEAR_FAILED).await;
                 (
                     result.as_ref().err().copied().unwrap_or(OK),
-                    result.is_err(),
+                    result.is_err() || provider.endpoint.same_phone,
                 )
             }
-            Command::Connect {
-                address,
-                port,
-                pairing,
-            } => {
+            Command::Connect { endpoint, pairing } => {
                 // Same configuration can be re-used after a successful Stop.
                 // Replacing credentials/endpoint cannot interrupt an active session.
-                let same = address == provider.address
-                    && port == provider.remote_pairing_port
+                let same = endpoint == provider.endpoint
                     && <[u8; 32]>::from(Sha256::digest(&*pairing)) == provider.pairing_digest;
                 (if same { OK } else { ALREADY_CONNECTED }, false)
             }
@@ -335,16 +377,11 @@ async fn worker(mut receiver: UnboundedReceiver<Request>) {
     while let Some(request) = receiver.recv().await {
         let Request { command, reply } = request;
         match command {
-            Command::Connect {
-                address,
-                port,
-                pairing,
-            } => {
+            Command::Connect { endpoint, pairing } => {
                 match parse_pairing(&pairing) {
                     Ok(parsed) => {
                         provider = Some(Provider {
-                            address,
-                            remote_pairing_port: port,
+                            endpoint,
                             pairing: parsed,
                             pairing_digest: Sha256::digest(&*pairing).into(),
                         })
@@ -358,8 +395,7 @@ async fn worker(mut receiver: UnboundedReceiver<Request>) {
                 drop(pairing);
                 let initial = Request {
                     command: Command::Connect {
-                        address,
-                        port,
+                        endpoint,
                         pairing: Zeroizing::new(Vec::new()),
                     },
                     reply,
@@ -370,6 +406,11 @@ async fn worker(mut receiver: UnboundedReceiver<Request>) {
             }
             Command::Clear => {
                 if let Some(provider) = provider.as_ref() {
+                    if provider.endpoint.same_phone {
+                        // Clear needs a fresh DNS-SD selection after a dropped direct link.
+                        let _ = reply.send(NOT_CONNECTED);
+                        continue;
+                    }
                     if connected(
                         provider,
                         Request {
@@ -438,6 +479,53 @@ pub unsafe extern "C" fn mirage_device_connect(
     pairing_bytes: *const u8,
     pairing_size: usize,
 ) -> i32 {
+    unsafe {
+        connect_input(
+            handle,
+            host,
+            remote_pairing_port,
+            0,
+            false,
+            pairing_bytes,
+            pairing_size,
+        )
+    }
+}
+
+/// Connect only to the same IP used for the source socket on this iPhone.
+/// # Safety
+/// Same pointer and lifetime requirements as mirage_device_connect.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mirage_device_connect_local(
+    handle: *mut MirageDeviceBridge,
+    host: *const c_char,
+    remote_pairing_port: u16,
+    scope_id: u32,
+    pairing_bytes: *const u8,
+    pairing_size: usize,
+) -> i32 {
+    unsafe {
+        connect_input(
+            handle,
+            host,
+            remote_pairing_port,
+            scope_id,
+            true,
+            pairing_bytes,
+            pairing_size,
+        )
+    }
+}
+
+unsafe fn connect_input(
+    handle: *mut MirageDeviceBridge,
+    host: *const c_char,
+    remote_pairing_port: u16,
+    scope: u32,
+    same_phone: bool,
+    pairing_bytes: *const u8,
+    pairing_size: usize,
+) -> i32 {
     if handle.is_null()
         || host.is_null()
         || pairing_bytes.is_null()
@@ -447,21 +535,17 @@ pub unsafe extern "C" fn mirage_device_connect(
     {
         return INVALID_ARGUMENT;
     }
-    let address: IpAddr = match unsafe { CStr::from_ptr(host) }
+    let endpoint = match unsafe { CStr::from_ptr(host) }
         .to_str()
         .ok()
-        .and_then(|s| s.parse().ok())
+        .and_then(|s| Endpoint::parse(s, remote_pairing_port, scope, same_phone))
     {
-        Some(address) => address,
+        Some(endpoint) => endpoint,
         None => return INVALID_ARGUMENT,
     };
     let pairing =
         Zeroizing::new(unsafe { std::slice::from_raw_parts(pairing_bytes, pairing_size) }.to_vec());
-    unsafe { &*handle }.request(Command::Connect {
-        address,
-        port: remote_pairing_port,
-        pairing,
-    })
+    unsafe { &*handle }.request(Command::Connect { endpoint, pairing })
 }
 
 /// # Safety
@@ -508,6 +592,37 @@ pub unsafe extern "C" fn mirage_device_destroy(handle: *mut MirageDeviceBridge) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_endpoints_validate_v6_interface_and_reject_nonunicast_inputs() {
+        assert!(Endpoint::parse("fe80::1", 12000, 0, true).is_none());
+        let v6 = Endpoint::parse("fe80::1", 12000, 7, true).unwrap();
+        assert_eq!(v6.socket, "[fe80::1%7]:12000".parse().unwrap());
+        assert!(Endpoint::parse("::ffff:192.0.2.1", 12000, 0, true).is_none());
+        assert!(Endpoint::parse("224.0.0.1", 12000, 0, true).is_none());
+        assert!(Endpoint::parse("192.0.2.1", 12000, 7, true).is_none());
+        assert!(Endpoint::parse("0.0.0.0", 12000, 0, true).is_none());
+    }
+
+    #[tokio::test]
+    async fn direct_socket_uses_the_selected_local_address_as_source_and_destination() {
+        // Loopback is injected into the socket helper as a host-only fixture.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let endpoint = Endpoint {
+            socket: address,
+            same_phone: true,
+        };
+        let outgoing = endpoint.connect(address.port()).await.unwrap();
+        let (_, incoming) = listener.accept().await.unwrap();
+        assert_eq!(outgoing.local_addr().unwrap().ip(), address.ip());
+        assert_eq!(incoming.ip(), address.ip());
+        let stale = Endpoint::parse("192.0.2.215", address.port(), 0, true).unwrap();
+        assert_eq!(
+            stale.connect(address.port()).await.unwrap_err(),
+            CONNECTION_FAILED
+        );
+    }
 
     fn synthetic_pairing() -> plist::Dictionary {
         let private = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);

@@ -15,6 +15,23 @@ final class PlannerPersistenceTests: XCTestCase {
         XCTAssertEqual(try file.read(), draft)
     }
 
+    func testUserSaveRejectsDuplicateNameAndLegacyBackupsStillRoundTrip() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = ScenarioStore(fileURL: folder.appendingPathComponent("plans"))
+        let item = SavedScenario(id: "one", name: "Office", kind: .place, dest: Coordinate(lat: 1, lng: 2))
+        var other = item
+        other.id = "two"
+        other.name = " OFFICE "
+        _ = try await store.append(item, requireUniqueName: true)
+        do {
+            _ = try await store.append(other, requireUniqueName: true)
+            XCTFail("New user saves should have distinct names")
+        } catch SavedLibraryError.nameInUse {}
+        let old = try await store.importBackup(BackupCodec.encode([item, other]))
+        XCTAssertEqual(old, [item, other])
+    }
+
     func testEditingOneLegacyRowWithDuplicateIDPreservesNeighborsAndRejectsStaleDelete() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }

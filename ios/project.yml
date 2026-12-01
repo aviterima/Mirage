@@ -31,7 +31,7 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSLocationWhenInUseUsageDescription: Mirage records journeys you start and compares location output with real-location recovery after Stop.
-        NSLocalNetworkUsageDescription: Mirage connects to this iPhone's paired developer service through your configured local tunnel.
+        NSLocalNetworkUsageDescription: Mirage finds this iPhone’s paired developer service and connects directly or through the tunnel you select.
         NSBonjourServices: ["_remotepairing._tcp"]
         UIFileSharingEnabled: true
         NSSpeechRecognitionUsageDescription: Mirage transcribes trip commands when you choose voice input.
@@ -51,7 +51,7 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_KEY_CFBundleDisplayName: Mirage
         INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: Mirage reads location to compare device output and verify real-location recovery after Stop.
-        INFOPLIST_KEY_NSLocalNetworkUsageDescription: Mirage connects to this iPhone's paired developer service through your configured local tunnel.
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: Mirage finds this iPhone’s paired developer service and connects directly or through the tunnel you select.
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight

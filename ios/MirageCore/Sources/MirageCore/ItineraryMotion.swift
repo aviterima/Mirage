@@ -49,6 +49,42 @@ struct ItineraryMotion: Sendable {
         timing = try PaceStep.schedule(for: leg, distance: route.distanceMeters)
     }
 
+    /// Advance in provider-time units while retaining a user-selected cruise adjustment.
+    /// Bound each step at the next pace transition so a fast tick cannot apply a road
+    /// speed to a following indoor walk or road of a different class.
+    func paceInterval(at elapsed: Double, useEstimate: Bool, offsetMph: Double) -> (rate: Double, end: Double) {
+        guard !useEstimate, leg.mode == .drive, route.distanceMeters > 0 else { return (1, seconds) }
+        let exitTime = exit?.duration ?? 0
+        if elapsed < exitTime { return (1, exitTime) }
+        let roadTime = elapsed - exitTime
+        if roadTime >= leg.travelSeconds { return (1, seconds) }
+        let reference: Double
+        let average: Double
+        let end: Double
+        if !timing.isEmpty {
+            let step = timing[stepIndex(at: roadTime)]
+            average = step.meters / (step.endTime - step.startTime)
+            reference = step.referenceMph
+            end = exitTime + min(leg.travelSeconds, step.endTime)
+        } else {
+            average = route.distanceMeters / leg.travelSeconds
+            reference = PaceStep.reference(average: average, action: "")
+            end = exitTime + leg.travelSeconds
+        }
+        guard end > elapsed, average > 0, average.isFinite else { return (1, seconds) }
+        let ratio = max(5, reference + offsetMph) * 0.44704 / average
+        return (min(1000, max(0.001, ratio)), end)
+    }
+
+    private func stepIndex(at time: Double) -> Int {
+        var low = 0, high = timing.count - 1
+        while low < high {
+            let middle = (low + high) / 2
+            if timing[middle].endTime <= time { low = middle + 1 } else { high = middle }
+        }
+        return low
+    }
+
     func coordinate(at elapsed: Double) -> Coordinate {
         if let exit, elapsed < exit.duration { return exit.coordinate(at: elapsed / exit.duration) }
         let onRoad = max(0, elapsed - (exit?.duration ?? 0))
@@ -59,12 +95,7 @@ struct ItineraryMotion: Sendable {
         if fraction == 0 || fraction == 1 { return route.coordinate(at: fraction) }
         if let motion = leg.motion { return motion.sample(at: fraction * motion.seconds).coordinate }
         if !timing.isEmpty {
-            var low = 0, high = timing.count - 1
-            while low < high {
-                let middle = (low + high) / 2
-                if timing[middle].endTime < onRoad { low = middle + 1 } else { high = middle }
-            }
-            return route.coordinate(at: timing[low].progress(at: onRoad, total: route.distanceMeters))
+            return route.coordinate(at: timing[stepIndex(at: onRoad)].progress(at: onRoad, total: route.distanceMeters))
         }
         guard leg.realism != .constant, let mode = leg.mode else { return route.coordinate(at: fraction) }
         // Deterministic, smooth speed variation. Walkers have less variance and
@@ -118,7 +149,22 @@ struct ItineraryMotion: Sendable {
 /// Normalize provider step durations to the selected route duration and integrate a
 /// trapezoidal speed curve. Adjacent steps share speeds; turns and ramps slow down.
 private struct PaceStep: Sendable {
-    let endTime, startTime, startMeters, meters, v0, v1: Double
+    let endTime, startTime, startMeters, meters, v0, v1, stoppedSeconds, referenceMph: Double
+
+    /// Estimated road class for simulation. MapKit does not supply posted legal limits.
+    static func reference(average: Double, action: String) -> Double {
+        if action.hasPrefix("ramp") || action.hasPrefix("take the ramp") || action.hasPrefix("use the ramp") { return 35 }
+        let road = action.components(separatedBy: " toward").first ?? action
+        if road.range(of: #"\b(i[- ]\d+|interstate|freeway|fwy|expressway|turnpike|tollway)\b"#,
+                      options: .regularExpression) != nil { return 65 }
+        switch average / 0.44704 {
+        case 52...: return 65
+        case 38...: return 45
+        case 28...: return 35
+        case 20...: return 30
+        default: return 25
+        }
+    }
     static func schedule(for leg: ItineraryLeg, distance: Double) throws -> [PaceStep] {
         guard !leg.segments.isEmpty, distance > 0, leg.mode == .drive || leg.mode == .transit else { return [] }
         var weighted: [(RouteSegment, Double, Double)] = []
@@ -132,6 +178,16 @@ private struct PaceStep: Sendable {
         let lengths = weighted.reduce(0) { $0 + $1.1 }, weights = weighted.reduce(0) { $0 + $1.2 }
         guard lengths > 0, weights > 0, weights.isFinite else { return [] }
         let motion = weighted.map { ($0.1 / lengths * distance, $0.2 / weights * leg.travelSeconds) }
+        // Busy surface traffic can pause at intersections inside the total ETA.
+        // Exclude highway exits/ramps and references to controlled-access roads.
+        let halts: [Double] = weighted.enumerated().map { index, entry in
+            guard index > 0, leg.mode == .drive, leg.realism == .busy else { return 0 }
+            let action = (entry.0.maneuver + " " + entry.0.instruction).lowercased()
+            let highway = ["ramp", "freeway", "expressway", "motorway", "interstate", "exit ", "merge", " i-"].contains { action.contains($0) }
+            let intersection = action.contains("turn") || action.contains("roundabout") || action.contains("traffic light")
+            guard intersection, !highway, motion[index].1 >= 15 else { return 0 }
+            return min(20, motion[index].1 * 0.2)
+        }
         var boundaries = [Double](repeating: 0, count: motion.count + 1)
         for i in motion.indices.dropFirst() {
             let before = motion[i-1], after = motion[i]
@@ -140,20 +196,24 @@ private struct PaceStep: Sendable {
             var speed = min(before.0 / before.1, after.0 / after.1)
             if action.hasPrefix("turn") || action.contains("uturn") || action.contains("u-turn") { speed = min(speed, 12 * 0.44704) }
             if action.hasPrefix("ramp") || action.hasPrefix("take the ramp") { speed = min(speed, 35 * 0.44704) }
-            boundaries[i] = speed
+            boundaries[i] = halts[i] > 0 ? 0 : speed
         }
         var clock = 0.0, traveled = 0.0
         return motion.enumerated().map { i, step in
+            let source = weighted[i].0
+            let action = (source.maneuver + " " + source.instruction).lowercased().trimmingCharacters(in: .whitespaces)
+            let reference = reference(average: step.0 / step.1, action: action)
             let next = PaceStep(endTime: clock + step.1, startTime: clock, startMeters: traveled,
-                                meters: step.0, v0: boundaries[i], v1: boundaries[i+1])
+                                meters: step.0, v0: boundaries[i], v1: boundaries[i+1], stoppedSeconds: halts[i], referenceMph: reference)
             clock += step.1; traveled += step.0
             return next
         }
     }
     func progress(at time: Double, total: Double) -> Double {
-        let duration = endTime - startTime
+        if time <= startTime + stoppedSeconds { return startMeters / total }
+        let duration = endTime - startTime - stoppedSeconds
         guard duration > 0 else { return (startMeters + meters) / total }
-        let t = min(duration, max(0, time - startTime)), ramp = min(6, duration * 0.1)
+        let t = min(duration, max(0, time - startTime - stoppedSeconds)), ramp = min(6, duration * 0.1)
         let cruise = (meters - ramp * (v0 + v1) / 2) / (duration - ramp)
         let d: Double
         if t < ramp { d = v0*t + (cruise-v0)*t*t/(2*ramp) }

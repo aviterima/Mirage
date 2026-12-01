@@ -41,6 +41,7 @@ enum TransitDirections {
             URLQueryItem(name: "detailedTransfers", value: "true"),
             URLQueryItem(name: "detailedLegs", value: "true"),
             URLQueryItem(name: "directModes", value: ""),
+            URLQueryItem(name: "numItineraries", value: "3"),
             URLQueryItem(name: "maxItineraries", value: "3")
         ]
         let modes: [String: String] = [

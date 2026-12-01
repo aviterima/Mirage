@@ -16,6 +16,10 @@ MirageDeviceBridge *mirage_device_create(void);
 int32_t mirage_device_connect(MirageDeviceBridge *handle, const char *numeric_host,
                              uint16_t remote_pairing_port, const uint8_t *pairing_bytes,
                              size_t pairing_size);
+/* Direct mode binds the source socket to numeric_host before dialing that same IP. */
+int32_t mirage_device_connect_local(MirageDeviceBridge *handle, const char *numeric_host,
+                                   uint16_t remote_pairing_port, uint32_t scope_id,
+                                   const uint8_t *pairing_bytes, size_t pairing_size);
 int32_t mirage_device_set(MirageDeviceBridge *handle, double latitude, double longitude);
 int32_t mirage_device_clear(MirageDeviceBridge *handle);
 void mirage_device_destroy(MirageDeviceBridge *handle);

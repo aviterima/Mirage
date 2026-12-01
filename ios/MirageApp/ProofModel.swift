@@ -9,6 +9,11 @@ final class ProofModel: ObservableObject {
     @Published var latitude = "37.3349"
     @Published var longitude = "-122.0090"
     @Published var duration = "60"
+    enum DeviceConnectionMethod: String, CaseIterable {
+        case direct = "Direct to this iPhone"
+        case tunnel = "Configured tunnel"
+    }
+    @Published var deviceMethod: DeviceConnectionMethod = .direct
     @Published var host = "10.7.0.1"
     @Published var port = "49152"
     @Published var setupNotice = "Use the Remote Pairing endpoint provided by your loopback tunnel. The service default is 49152."
@@ -43,10 +48,17 @@ final class ProofModel: ObservableObject {
     @Published private(set) var canUndoItineraryEdit = false
     @Published private(set) var canLeaveStop = false
     @Published private(set) var liveScale = 1.0
+    @Published private(set) var usesDriveEstimate = true
+    @Published private(set) var driveOffsetMph = 5.0
+    var canTuneDrive: Bool {
+        guard canEditLiveItinerary, let itinerary else { return false }
+        return itinerary.legs[itinerary.index].mode == .drive
+    }
     private var itinerary: ItineraryPlayback?
     private var departure: Date?
     private weak var observer: LocationObserver?
     private var outputID: UUID?
+    private var resumeID: UUID?
     @Published private(set) var recoverableTripName: String?
     @Published private(set) var signalQuality: PlaybackSignal = .good
     @Published private(set) var signalGapActive = false
@@ -117,6 +129,18 @@ final class ProofModel: ObservableObject {
             }
             catch { status = "Local storage is unavailable" }
         }
+        if let savedMethod = defaults.string(forKey: "deviceConnectionMethod"),
+           let stored = DeviceConnectionMethod(rawValue: savedMethod) {
+            deviceMethod = stored
+        } else {
+            let hadSettings = ["remotePairingHost", "remotePairingPort", "deviceTunnelHost", "deviceTunnelPort"].contains {
+                defaults.object(forKey: $0) != nil
+            }
+            let previousPairing = deviceOutputFactory == nil && pairingImported
+            deviceMethod = hadSettings || previousPairing || recoveryNeeded ? .tunnel : .direct
+            defaults.set(deviceMethod.rawValue, forKey: "deviceConnectionMethod")
+        }
+        if deviceMethod == .direct { setupNotice = "Direct output is experimental and unverified on this iPhone." }
         recordingObservation = recordings.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
         Task { await reloadSaved() }
     }
@@ -145,6 +169,7 @@ final class ProofModel: ObservableObject {
     }
 
     func connect() async {
+        InteractionReport.shared.event(.output, .request)
         guard !recordings.realActive else { status = "Stop and save the real recording before connecting output"; return }
         guard !busy, !stopping, !running else { return }
         busy = true
@@ -169,10 +194,13 @@ final class ProofModel: ObservableObject {
                         return
                     }
                     guard pairingImported else { status = "Import this iPhone's Remote Pairing file in Setup first"; return }
-                    guard let number = UInt16(port), number > 0 else { status = "Enter a valid Remote Pairing service port"; return }
                     let device: any LocationOutput
                     if let deviceOutputFactory { device = try deviceOutputFactory() }
-                    else { device = try DeviceTransport(pairingRecordURL: PrivateFiles.pairingURL(), host: host, port: number) }
+                    else if deviceMethod == .direct { device = try DeviceTransport(directPairingRecordURL: PrivateFiles.pairingURL()) }
+                    else {
+                        guard let number = UInt16(port), number > 0 else { status = "Enter a valid Remote Pairing service port"; return }
+                        device = try DeviceTransport(pairingRecordURL: PrivateFiles.pairingURL(), host: host, port: number)
+                    }
                     session = LocationOutputSession(output: device, recoveryNeeded: recoveryNeeded, now: observationClock)
                     lastSnapshotRevision = 0
                     isConfiguredPreview = false
@@ -182,8 +210,12 @@ final class ProofModel: ObservableObject {
             persistPossibleWrite()
             let snapshot = await session.connect()
             update(snapshot, from: session)
+            if !isConfiguredPreview && snapshot.state == .disconnected && !recoveryNeeded && self.session === session {
+                self.session = nil
+                lastSnapshotRevision = 0
+            }
         } catch {
-            status = "Device setup is incomplete. Import a Remote Pairing file, prepare the cryptex developer image and loopback tunnel, and use a device-enabled build."
+            status = "Device setup could not start. Check this iPhone’s pairing file and Apple developer services."
         }
     }
 
@@ -298,8 +330,9 @@ final class ProofModel: ObservableObject {
                     } else {
                         if self.departure != nil {
                             if let trip = self.itinerary {
-                                self.itinerary = try ItineraryPlayback(legs: trip.legs, at: now)
-                                try self.itinerary?.setScale(self.liveScale, at: now)
+                                var prepared = trip
+                                try prepared.restartClock(at: now)
+                                self.itinerary = prepared
                             }
                             self.departure = nil
                             if self.checkpointRevision != nil { self.checkpointPlan() }
@@ -395,6 +428,8 @@ final class ProofModel: ObservableObject {
         if canLeaveStop != leaveAllowed { canLeaveStop = leaveAllowed }
         if canUndoItineraryEdit != trip.canUndo { canUndoItineraryEdit = trip.canUndo }
         if liveScale != trip.scale { liveScale = trip.scale }
+        if usesDriveEstimate != trip.usesDriveEstimate { usesDriveEstimate = trip.usesDriveEstimate }
+        if driveOffsetMph != trip.driveOffsetMph { driveOffsetMph = trip.driveOffsetMph }
         let progress = (Double(trip.index) + trip.legProgress) / Double(trip.legs.count)
         if playbackProgress != progress { playbackProgress = progress }
         let label: String
@@ -405,8 +440,8 @@ final class ProofModel: ObservableObject {
             switch trip.phase {
             case .traveling:
                 if let sample = trip.travelSample {
-                    var detail = sample.label + " · " + String(Int((sample.speedMetersPerSecond * 2.23694).rounded())) + " mph"
-                    if trip.legs[trip.index].mode == .fly { detail += " · " + String(Int((sample.altitudeMeters * 3.28084).rounded())) + " ft" }
+                    var detail = sample.label + " · " + String(format: "%.0f", sample.speedMetersPerSecond * 2.23694) + " mph"
+                    if trip.legs[trip.index].mode == .fly { detail += " · " + String(format: "%.0f", sample.altitudeMeters * 3.28084) + " ft" }
                     label = detail
                 } else { label = trip.walkingToDoor ? "Walking through the entrance · " + name : "Traveling to " + name }
             case .staying:
@@ -461,6 +496,14 @@ final class ProofModel: ObservableObject {
 
     func skipTravel() { editTrip { try $0.skipTravel(at: $1) } }
     func leaveStop() { editTrip { try $0.leave(at: $1) } }
+    func useDriveEstimate(_ enabled: Bool) {
+        guard canTuneDrive else { return }
+        editTrip { try $0.setDriveTiming(useEstimate: enabled, offsetMph: driveOffsetMph, at: $1) }
+    }
+    func setDriveOffset(_ mph: Double) {
+        guard canTuneDrive, !usesDriveEstimate else { return }
+        editTrip { try $0.setDriveTiming(useEstimate: false, offsetMph: mph, at: $1) }
+    }
     func setTimeScale(_ scale: Double) { editTrip { try $0.setScale(scale, at: $1) } }
     func adjustStay(by seconds: Double) { editTrip(changesPlan: true) { try $0.adjustStay(by: seconds, at: $1) } }
 
@@ -500,22 +543,28 @@ final class ProofModel: ObservableObject {
     func resumeInterruptedTrip() async {
         guard let tripStore, recoverableTripName != nil, !running, !busy, !stopping, !recoveryNeeded,
               !recordings.realActive else { return }
+        let id = UUID()
+        resumeID = id
         busy = true
+        defer { if resumeID == id { resumeID = nil } }
         do {
             let (plan, cursor) = try await tripStore.read()
-            let now = ProcessInfo.processInfo.systemUptime
-            let trip = try ItineraryPlayback(legs: plan.legs, restoring: cursor, at: now)
+            var trip = try await Task.detached {
+                try ItineraryPlayback(legs: plan.legs, restoring: cursor, at: 0)
+            }.value
             busy = false
+            guard resumeID == id, !stopping, !recoveryNeeded else { return }
             let wanted: Mode = plan.usesDevice ? .device : .preview
             if mode != wanted {
                 if connected { await resetConnection() }
-                guard !recoveryNeeded else { return }
+                guard resumeID == id, !stopping, !recoveryNeeded else { return }
                 mode = wanted
                 outputModeChanged()
             }
             if !connected { await connect() }
-            guard canStartOutput else { return }
-            itinerary = try ItineraryPlayback(legs: trip.legs, restoring: trip.cursor, at: ProcessInfo.processInfo.systemUptime)
+            guard resumeID == id, canStartOutput else { return }
+            try trip.restartClock(at: ProcessInfo.processInfo.systemUptime)
+            itinerary = trip
             departure = plan.departure
             routeName = plan.name; route = trip.displayPoints; hasLoadedGeometry = true
             checkpointRevision = plan.revision
@@ -528,8 +577,10 @@ final class ProofModel: ObservableObject {
     }
 
     func stop(preservingTrip: Bool = false) async {
+        InteractionReport.shared.event(.output, .stop)
         guard !stopping else { return }
         stopping = true
+        resumeID = nil
         recordings.markGap("Output stopped")
         defer { stopping = false }
         if checkpointRevision != nil {
@@ -608,10 +659,12 @@ final class ProofModel: ObservableObject {
     }
 
     @discardableResult func saveScenario(_ item: SavedScenario) async -> Bool {
+        InteractionReport.shared.event(.saved, .save)
         guard !libraryBusy, let store else { status = "Local storage is busy or unavailable"; return false }
         libraryBusy = true; libraryRevision &+= 1
         defer { libraryBusy = false }
-        do { saved = try await store.append(item); status = "Saved " + item.name; return true }
+        do { saved = try await store.append(item, requireUniqueName: true); status = "Saved " + item.name; return true }
+        catch let error as SavedLibraryError { status = error.localizedDescription; return false }
         catch { status = "Could not save " + item.name; return false }
     }
 
@@ -637,6 +690,7 @@ final class ProofModel: ObservableObject {
     }
 
     func importBackup(from url: URL) async {
+        InteractionReport.shared.event(.backup, .request)
         guard !libraryBusy, let store else { status = "Local storage is busy or unavailable"; return }
         libraryBusy = true
         libraryRevision &+= 1
@@ -668,8 +722,11 @@ final class ProofModel: ObservableObject {
     func setupChanged() {
         guard canEditDeviceSetup else { return }
         // Retain the durable recovery marker. A replacement session may connect only for clear.
-        defaults.set(host, forKey: "remotePairingHost")
-        defaults.set(port, forKey: "remotePairingPort")
+        defaults.set(deviceMethod.rawValue, forKey: "deviceConnectionMethod")
+        if deviceMethod == .tunnel {
+            defaults.set(host, forKey: "remotePairingHost")
+            defaults.set(port, forKey: "remotePairingPort")
+        }
         session = nil
         lastSnapshotRevision = 0
         connected = false

@@ -44,6 +44,9 @@ actor HikingSource {
     private var cache: [String: (date: Date, elements: [OSMElement])] = [:]
     private var retryAfter: [String: Date] = [:]
     private let endpoints = ["https://overpass-api.de/api/interpreter", "https://maps.mail.ru/osm/tools/overpass/api/interpreter"]
+    private let session: URLSession
+
+    init(session: URLSession = .shared) { self.session = session }
 
     private func query(_ body: String) async throws -> [OSMElement] {
         if let cached = cache[body], Date().timeIntervalSince(cached.date) < 900 { return cached.elements }
@@ -57,7 +60,7 @@ actor HikingSource {
             request.setValue("Mirage/1.0 (https://github.com/aviterima/Mirage)", forHTTPHeaderField: "User-Agent")
             request.timeoutInterval = 45
             do {
-                let (bytes, response) = try await URLSession.shared.bytes(for: request)
+                let (bytes, response) = try await session.bytes(for: request)
                 guard (response as? HTTPURLResponse)?.statusCode == 200 else {
                     retryAfter[endpoint] = Date().addingTimeInterval(60)
                     continue
@@ -86,7 +89,17 @@ actor HikingSource {
     func trails(named text: String, near point: Coordinate) async throws -> [HikingTrail] {
         let name = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard name.count <= 100 else { throw HikingError("Enter a shorter trail name.") }
-        let area = "(around:50000,\(point.lat),\(point.lng))"
+        guard point.isValid else { throw HikingError("Choose a valid search area.") }
+        // Restrict candidates with the Overpass spatial index before applying
+        // the exact search radius locally. Use around at the antimeridian.
+        let dy = 50000 / 111320.0
+        let dx = dy / max(0.05, cos(point.lat * .pi / 180))
+        let area: String
+        if abs(point.lng) + dx > 180 || abs(point.lat) + dy > 85 {
+            area = "(around:50000,\(point.lat),\(point.lng))"
+        } else {
+            area = "(\(point.lat - dy),\(point.lng - dx),\(point.lat + dy),\(point.lng + dx))"
+        }
         let quoted = try String(decoding: JSONEncoder().encode(NSRegularExpression.escapedPattern(for: name)), as: UTF8.self)
         let filter = name.isEmpty ? "[name]" : "[name~\(quoted),i]"
         let paths = "way\(area)[highway~\"^(path|footway|track|steps)$\"][area!=yes]\(filter)"

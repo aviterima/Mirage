@@ -22,6 +22,9 @@ struct SavedStopPlannerView: View {
     @State private var requestID = UUID()
     @State private var fixRevision = 0
     @State private var savingLive = false
+    @State private var replaceOriginal: SavedScenario?
+    @State private var activeSave: SavedScenario?
+    @State private var activeSaveSession: UUID?
     @State private var showReorder = false
     @State private var notice: String?
     @State private var confirmKind: ScenarioKind?
@@ -97,6 +100,13 @@ struct SavedStopPlannerView: View {
                 await save()
             }
         }
+        .confirmationDialog("Replace the saved original?", isPresented: Binding(
+            get: { replaceOriginal != nil }, set: { if !$0 { replaceOriginal = nil } }), presenting: replaceOriginal) { original in
+            Button("Replace " + original.name, role: .destructive) {
+                Task { await save(replacing: original) }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
         .confirmationDialog("Start a new plan?", isPresented: $confirmReset) {
             Button("Clear this draft", role: .destructive) { clearDraft() }
             Button("Keep editing", role: .cancel) {}
@@ -137,6 +147,16 @@ struct SavedStopPlannerView: View {
                     Marker(item.name, systemImage: index == 0 && planner.kind != .place ? "flag.fill" : "mappin",
                            coordinate: item.point.plannerLocation)
                         .tint(index == 0 && planner.kind != .place ? .green : .orange)
+                }
+                ForEach(planner.stops) { item in
+                    if let entrance = item.stop.entrance {
+                        Marker("Entrance · " + item.name, systemImage: "door.left.hand.open", coordinate: entrance.plannerLocation)
+                            .tint(.purple)
+                        if entrance.plannerMeters(to: item.point) <= 150 {
+                            MapPolyline(coordinates: [entrance.plannerLocation, item.point.plannerLocation])
+                                .stroke(.purple, style: StrokeStyle(lineWidth: 2, dash: [4, 5]))
+                        }
+                    }
                 }
                 if let planned = model.planned, model.running {
                     Annotation(model.mode == .preview ? "Preview position" : "Planned position", coordinate: planned.plannerLocation) {
@@ -181,7 +201,7 @@ struct SavedStopPlannerView: View {
                 Spacer()
                 Picker("Travel mode", selection: Binding(get: { planner.mode }, set: { planner.changeMode($0) })) {
                     ForEach(TravelMode.allCases, id: \.self) { Text($0.plannerTitle).tag($0) }
-                }.labelsHidden()
+                }.labelsHidden().pickerStyle(.menu).accessibilityIdentifier("planner-travel-mode")
             }
         }
         if planner.needsRealStart || planner.stops.isEmpty {
@@ -255,6 +275,10 @@ struct SavedStopPlannerView: View {
             Menu {
                 Button("Change place") { beginPicker(.replace(item.id)) }
                 Button("Stop settings") { editing = item }
+                if planner.kind == .place || index > 0 || planner.needsRealStart {
+                    Button("Set entrance or parking pin") { invalidatePending(); pinFor = .entrance(item.id); mapOnly = true }
+                    if item.stop.entrance != nil { Button("Remove entrance pin") { planner.setEntrance(nil, for: item.id) } }
+                }
                 Button("Move up") { planner.move(item.id, by: -1) }.disabled(index == 0)
                 Button("Move down") { planner.move(item.id, by: 1) }.disabled(index == planner.stops.count - 1)
                 Button("Remove", role: .destructive) { planner.remove(item.id) }
@@ -281,7 +305,9 @@ struct SavedStopPlannerView: View {
         }
         if let pendingFix { Text("Waiting for \(fieldName(pendingFix).lowercased()) location…").font(.caption) }
         HStack {
-            Button("Save") { savingLive = false; name = planner.name.isEmpty ? planner.sequenceName : planner.name; naming = true }
+            Button(planner.savedSource == nil ? "Save" : "Save a copy") {
+                savingLive = false; name = planner.name.isEmpty ? planner.sequenceName : planner.name; naming = true
+            }
                 .buttonStyle(.bordered).disabled(!planner.complete || model.libraryBusy || pendingFix != nil).accessibilityIdentifier("save-plan")
             Button {
                 Task { await startPlan() }
@@ -289,6 +315,10 @@ struct SavedStopPlannerView: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(!planner.complete || pendingFix != nil || planner.preparing || applying || model.busy || model.stopping)
                 .accessibilityIdentifier("start-plan")
+        }
+        if let original = planner.savedSource {
+            Button("Replace saved original…") { savingLive = false; replaceOriginal = original }
+                .disabled(!planner.complete || model.libraryBusy || pendingFix != nil)
         }
         if model.mode == .device && !model.connected {
             Button("Set up iPhone output", action: openSetup).font(.subheadline)
@@ -309,6 +339,17 @@ struct SavedStopPlannerView: View {
                 Button("Stop", role: .destructive) { Task { await model.stop() } }
             }.buttonStyle(.bordered)
             if model.isPlayingItinerary {
+                if model.canTuneDrive {
+                    DisclosureGroup("Driving pace") {
+                        Toggle("Use route estimate", isOn: Binding(get: { model.usesDriveEstimate }, set: model.useDriveEstimate))
+                        if !model.usesDriveEstimate {
+                            Stepper("Cruise adjustment: " + String(format: "%+.0f mph", model.driveOffsetMph),
+                                    value: Binding(get: { model.driveOffsetMph }, set: model.setDriveOffset),
+                                    in: -10...15, step: 1)
+                            Text("Applies to the estimated speed for each road segment.").font(.caption)
+                        }
+                    }
+                }
                 DisclosureGroup("GPS signal") {
                     Picker("Quality", selection: Binding(get: { model.signalQuality }, set: { model.setSignalQuality($0) })) {
                         ForEach(PlaybackSignal.allCases, id: \.self) { Text($0.rawValue).tag($0) }
@@ -332,6 +373,10 @@ struct SavedStopPlannerView: View {
                     }
                 }
                 Button("Save active itinerary") { savingLive = true; name = model.routeName; naming = true }
+                if activeSaveSession == model.liveItineraryID, let original = activeSave {
+                    Button("Replace saved active itinerary…") { savingLive = true; replaceOriginal = original }
+                        .disabled(model.libraryBusy)
+                }
             }
         }
     }
@@ -397,14 +442,34 @@ struct SavedStopPlannerView: View {
     private func fieldName(_ field: PlannerField) -> String {
         switch field { case .start: return planner.kind == .place ? "Place" : "Start"
         case .next: return planner.stops.count < 2 ? "Destination" : "Next stop"
-        case .replace: return "Place" }
+        case .replace: return "Place"
+        case .entrance: return "Entrance" }
     }
 
-    private func save() async {
-        let candidate = savingLive ? planner.scenario(forActive: model.activeItineraryLegs, named: name) : planner.scenario(named: name)
-        guard let item = candidate else { notice = "Choose a valid name and complete the plan."; return }
-        if await model.saveScenario(item) { planner.name = item.name; notice = "\(item.name) saved." }
-        else { notice = model.status }
+    private func save(replacing expected: SavedScenario? = nil) async {
+        let title = expected?.name ?? name
+        let candidate = savingLive ? planner.scenario(forActive: model.activeItineraryLegs, named: title) : planner.scenario(named: title)
+        guard var item = candidate else { notice = "Choose a valid name and complete the plan."; return }
+        let success: Bool
+        if let expected {
+            guard let index = model.saved.firstIndex(where: { $0.id == expected.id }) else {
+                notice = "The original was removed. Save a copy to keep these changes."; return
+            }
+            let current = model.saved[index]
+            var comparable = current
+            comparable.lastUsedAt = expected.lastUsedAt
+            guard comparable == expected else { notice = "The saved original changed. Reopen it or save a copy."; return }
+            item.id = current.id; item.createdAt = current.createdAt; item.lastUsedAt = current.lastUsedAt
+            item.favorite = current.favorite; item.aliases = current.aliases
+            success = await model.reviseSaved(at: index, expected: current, replacement: item)
+        } else {
+            success = await model.saveScenario(item)
+        }
+        if success {
+            if savingLive { activeSave = item; activeSaveSession = model.liveItineraryID }
+            else { planner.markSaved(item) }
+            notice = "\(item.name) saved."
+        } else { notice = model.status }
     }
 
     private func startPlan() async {
@@ -418,7 +483,10 @@ struct SavedStopPlannerView: View {
             model.use(first.point)
             guard model.canRun else { notice = model.status; return }
             if planner.kind == .place { await model.setPoint() }
-            else { await model.playItinerary(legs, name: planner.name.isEmpty ? planner.sequenceName : planner.name, departure: planner.departure) }
+            else {
+                await model.playItinerary(legs, name: planner.name.isEmpty ? planner.sequenceName : planner.name, departure: planner.departure)
+                activeSaveSession = model.liveItineraryID; activeSave = planner.savedSource
+            }
             notice = model.status
         } catch { notice = error.localizedDescription }
     }

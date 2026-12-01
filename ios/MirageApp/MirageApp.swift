@@ -13,6 +13,7 @@ struct MirageApp: App {
         WindowGroup {
             MirageRootView(model: model, observer: observer)
                 .task {
+                    InteractionReport.shared.event(.session, .open)
                     model.attachObserver(observer)
                     observer.onObservation = { value in Task { await model.observe(value) } }
                     model.receiveUSBSetup()
@@ -64,6 +65,9 @@ struct MirageRootView: View {
             NavigationStack { setup.navigationTitle("Setup") }
                 .tabItem { Label("Setup", systemImage: "gearshape") }.tag(Tab.setup)
         }
+        .onChange(of: tab) { _, _ in InteractionReport.shared.event(.screen, .open) }
+        .onChange(of: model.running) { _, active in InteractionReport.shared.event(.output, active ? .active : .stop) }
+        .onChange(of: model.recoveryNeeded) { _, needed in InteractionReport.shared.event(.recovery, needed ? .interrupted : .ready) }
         .tint(.teal)
         .fileImporter(isPresented: $importingFile, allowedContentTypes: importKind == .library ? [.json] : [.propertyList, .data]) { result in
             guard case .success(let url) = result else { return }
@@ -96,7 +100,8 @@ struct MirageRootView: View {
                         .font(.headline)
                     Text("Compare sent coordinates with the location reported by this iPhone.")
                         .font(.subheadline).foregroundStyle(.secondary)
-                    Text(model.mode == .preview ? "PREVIEW ONLY · does not change iPhone location" : "IPHONE OUTPUT · Remote Pairing and a local tunnel required")
+                    Text(model.mode == .preview ? "PREVIEW ONLY · does not change iPhone location" :
+                         (model.deviceMethod == .direct ? "DIRECT IPHONE OUTPUT · experimental" : "IPHONE OUTPUT · configured tunnel"))
                         .font(.caption.bold()).accessibilityIdentifier("output-mode-banner")
                 }
                 .padding().frame(maxWidth: .infinity, alignment: .leading)
@@ -252,14 +257,25 @@ struct MirageRootView: View {
                 Text(model.status).font(.footnote)
             }
             Section("Device connection") {
-                Text("Device output needs Developer Mode, this iPhone’s pairing record, an active local tunnel and available developer services.")
-                    .font(.footnote)
-                PhoneServiceDiscoveryButton(model: model)
-                DisclosureGroup("Connection settings") {
-                    TextField("Remote Pairing endpoint host", text: $model.host).textInputAutocapitalization(.never).autocorrectionDisabled()
-                        .disabled(!model.canEditDeviceSetup).onChange(of: model.host) { _, _ in model.setupChanged() }
-                    TextField("Remote Pairing service port", text: $model.port).keyboardType(.numberPad).disabled(!model.canEditDeviceSetup)
-                        .onChange(of: model.port) { _, _ in model.setupChanged() }
+                Picker("Connection method", selection: $model.deviceMethod) {
+                    ForEach(ProofModel.DeviceConnectionMethod.allCases, id: \.self) { method in Text(method.rawValue).tag(method) }
+                }.disabled(!model.canEditDeviceSetup)
+                    .onChange(of: model.deviceMethod) { _, method in
+                        model.setupChanged()
+                        model.setupNotice = method == .direct ? "Direct output is unverified on this iPhone." :
+                            "Use the numeric endpoint supplied by your configured tunnel."
+                    }
+                if model.deviceMethod == .direct {
+                    Text("Mirage looks for this iPhone’s paired developer service over Wi-Fi. Direct location output is experimental and has not been verified on this iPhone.")
+                        .font(.footnote)
+                } else {
+                    PhoneServiceDiscoveryButton(model: model)
+                    DisclosureGroup("Connection settings") {
+                        TextField("Remote Pairing endpoint host", text: $model.host).textInputAutocapitalization(.never).autocorrectionDisabled()
+                            .disabled(!model.canEditDeviceSetup).onChange(of: model.host) { _, _ in model.setupChanged() }
+                        TextField("Remote Pairing service port", text: $model.port).keyboardType(.numberPad).disabled(!model.canEditDeviceSetup)
+                            .onChange(of: model.port) { _, _ in model.setupChanged() }
+                    }
                 }
                 Text(model.setupNotice).font(.caption)
                 HStack {
@@ -276,6 +292,7 @@ struct MirageRootView: View {
             }
             TransitSettings()
             Section("About") {
+                NavigationLink("Interaction log") { InteractionReportView() }
                 LabeledContent("Version", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Unknown")
                 LabeledContent("Device output", value: DeviceTransport.isAvailable ? "Included" : "Preview build")
             }

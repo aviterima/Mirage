@@ -13,9 +13,9 @@ struct TransitSettings: View {
             Button("Save transit service") {
                 let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
                 if trimmed.isEmpty {
-                    UserDefaults.standard.removeObject(forKey: TransitDirections.preferenceKey)
-                    text = TransitDirections.bundleEndpoint
-                    message = text.isEmpty ? "Using the downloaded transit timetable." : "Using the default transit service."
+                    UserDefaults.standard.set("", forKey: TransitDirections.preferenceKey)
+                    text = ""
+                    message = "Using the offline transit planner."
                 } else {
                     do {
                         let url = try TransitDirections.endpoint(trimmed)
@@ -23,6 +23,13 @@ struct TransitSettings: View {
                         text = url.absoluteString
                         message = "Transit service saved."
                     } catch { message = error.localizedDescription }
+                }
+            }
+            if !TransitDirections.bundleEndpoint.isEmpty && text != TransitDirections.bundleEndpoint {
+                Button("Use default online service") {
+                    UserDefaults.standard.removeObject(forKey: TransitDirections.preferenceKey)
+                    text = TransitDirections.bundleEndpoint
+                    message = "Using the default online service."
                 }
             }
             if !message.isEmpty { Text(message).font(.caption) }

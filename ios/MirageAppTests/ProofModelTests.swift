@@ -7,6 +7,7 @@ private actor FixtureDeviceOutput: LocationOutput {
     enum Operation: String { case connect, send, clear }
     nonisolated let capabilities = LocationOutputCapabilities(name: "Test device fixture", mode: .device)
     private let blockedOperation: Operation?
+    private let failSends: Bool
     private let onFirstSend: (@Sendable () -> Void)?
     private let onBlocked: (@Sendable () -> Void)?
     private var gate: CheckedContinuation<Void, Never>?
@@ -14,15 +15,19 @@ private actor FixtureDeviceOutput: LocationOutput {
     private var sentOnce = false
     private var events: [String] = []
 
-    init(block: Operation? = nil, onBlocked: (@Sendable () -> Void)? = nil,
+    init(block: Operation? = nil, failSends: Bool = false, onBlocked: (@Sendable () -> Void)? = nil,
          onFirstSend: (@Sendable () -> Void)? = nil) {
+        self.failSends = failSends
         self.blockedOperation = block
         self.onBlocked = onBlocked
         self.onFirstSend = onFirstSend
     }
 
     func connect() async throws { await perform(.connect) }
-    func send(_ coordinate: Coordinate) async throws { await perform(.send) }
+    func send(_ coordinate: Coordinate) async throws {
+        await perform(.send)
+        if failSends { throw PlaybackError.invalidTransition }
+    }
     func clear() async throws { await perform(.clear) }
     func log() -> [String] { events }
     func release() { released = true; gate?.resume(); gate = nil }
@@ -52,6 +57,27 @@ final class ProofModelTests: XCTestCase {
     private let recoveryKey = "deviceOutputMayNeedRecovery"
     private let point = Coordinate(lat: 32.2, lng: -110.9)
 
+    func testDirectIsDefaultOnlyWithoutExistingTunnelSettingsAndPersistsChoice() throws {
+        let name = "com.mirage.tests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let output = FixtureDeviceOutput()
+        let model = ProofModel(defaults: defaults, deviceOutputFactory: { output })
+        XCTAssertEqual(model.deviceMethod, .direct)
+        model.setupChanged()
+        XCTAssertNil(defaults.string(forKey: "remotePairingHost"))
+        XCTAssertNil(defaults.string(forKey: "remotePairingPort"))
+        model.deviceMethod = .tunnel
+        model.host = "192.0.2.101"; model.port = "1234"; model.setupChanged()
+        XCTAssertEqual(ProofModel(defaults: defaults, deviceOutputFactory: { output }).deviceMethod, .tunnel)
+        model.deviceMethod = .direct
+        model.setupChanged()
+        let restored = ProofModel(defaults: defaults, deviceOutputFactory: { output })
+        XCTAssertEqual(restored.deviceMethod, .direct)
+        XCTAssertEqual(restored.host, "192.0.2.101")
+        XCTAssertEqual(restored.port, "1234")
+    }
+
     func testRemotePairingDefaultsDoNotReuseLegacyEndpointPreferences() async throws {
         let suiteName = "com.mirage.tests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
@@ -60,6 +86,7 @@ final class ProofModelTests: XCTestCase {
         defaults.set("62078", forKey: "deviceTunnelPort")
         let output = FixtureDeviceOutput()
         let model = ProofModel(defaults: defaults, deviceOutputFactory: { output })
+        XCTAssertEqual(model.deviceMethod, .tunnel)
         XCTAssertEqual(model.host, "10.7.0.1")
         XCTAssertEqual(model.port, "49152")
         XCTAssertTrue(model.setupNotice.contains("are not used"))
@@ -342,6 +369,80 @@ final class ProofModelTests: XCTestCase {
         XCTAssertEqual(model.liveItineraryID, originalID)
         await model.stop()
         XCTAssertNil(model.liveItineraryID)
+    }
+
+    func testSetupIsLockedDuringOutputAndRestorationUnlocksOnlyForFreshRealFix() async throws {
+        let context = try makeContext(output: FixtureDeviceOutput())
+        defer { context.cleanDefaults() }
+        let model = context.model
+        await model.connect()
+        await model.setPoint()
+        await waitUntil("Device fix acknowledged") { model.sent != nil }
+        XCTAssertFalse(model.canEditDeviceSetup)
+        XCTAssertFalse(model.canChangeSetup)
+        model.host = "edited-while-busy"
+        model.setupChanged()
+        XCTAssertNil(context.defaults.string(forKey: "remotePairingHost"))
+        XCTAssertTrue(model.connected)
+        await model.stop()
+        XCTAssertTrue(model.recoveryNeeded)
+        XCTAssertFalse(model.canChangeSetup)
+        context.clock.set(105)
+        await model.observe(observation(at: 100, simulated: false))
+        await model.observe(observation(at: 101, simulated: nil))
+        await model.observe(observation(at: 102, simulated: true))
+        XCTAssertTrue(model.recoveryNeeded)
+        XCTAssertTrue(context.defaults.bool(forKey: recoveryKey))
+        await model.observe(observation(at: 104, simulated: false))
+        XCTAssertFalse(model.recoveryNeeded)
+        XCTAssertFalse(context.defaults.bool(forKey: recoveryKey))
+        XCTAssertTrue(model.canChangeSetup)
+        XCTAssertFalse(model.connected)
+        XCTAssertFalse(model.running)
+    }
+
+    func testFailedSendClearsAndWaitsForVerifiedRealLocation() async throws {
+        let output = FixtureDeviceOutput(failSends: true)
+        let context = try makeContext(output: output)
+        defer { context.cleanDefaults() }
+        let model = context.model
+        let next = Coordinate(lat: 32.3, lng: -110.8)
+        await model.playItinerary([ItineraryLeg(name: "Work", points: [point,next], travelSeconds: 100)], name: "Work")
+        await waitUntil("Clear finished after failed send") {
+            model.playbackStatus.hasPrefix("Interrupted") && !model.running && !model.stopping
+        }
+        let events = await output.log()
+        XCTAssertEqual(events, ["connect.begin","connect.end","send.begin","send.end","clear.begin","clear.end"])
+        XCTAssertTrue(model.recoveryNeeded)
+        XCTAssertFalse(model.canRun)
+        await restore(context)
+        XCTAssertFalse(model.recoveryNeeded)
+    }
+
+    func testInterruptedTripResumesOnlyOnRequestAndExplicitStopRemovesIt() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = TripRecoveryStore(directory: dir)
+        let context = try makeContext(output: FixtureDeviceOutput())
+        defer { context.cleanDefaults() }
+        let first = ProofModel(defaults: context.defaults, deviceOutputFactory: { FixtureDeviceOutput() }, tripRecoveryStore: store)
+        first.mode = .preview
+        let end = Coordinate(lat: 34, lng: -111)
+        await first.playItinerary([ItineraryLeg(name: "Test", points: [point,end], travelSeconds: 60)], name: "Day trip")
+        first.hold()
+        let held = first.liveCoordinate
+        await first.stop(preservingTrip: true)
+        let relaunched = ProofModel(defaults: context.defaults, deviceOutputFactory: { FixtureDeviceOutput() }, tripRecoveryStore: store)
+        XCTAssertEqual(relaunched.recoverableTripName, "Day trip")
+        XCTAssertFalse(relaunched.running)
+        XCTAssertFalse(relaunched.connected)
+        await relaunched.resumeInterruptedTrip()
+        await waitUntil("Resumed held fix") { relaunched.sent == held && relaunched.paused }
+        XCTAssertEqual(relaunched.mode, .preview)
+        XCTAssertEqual(relaunched.endOfItinerary, end)
+        await relaunched.stop()
+        XCTAssertNil(relaunched.recoverableTripName)
+        XCTAssertNil(store.pendingName)
     }
 
     private struct Context {

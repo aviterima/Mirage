@@ -1,12 +1,35 @@
 # Mirage for iPhone
 
-Native iOS 17+ engineering candidate, developed alongside the delivered Android app. The owner target is iPhone 16 Pro Max with iOS 26.6.1 shown in its About screenshot. That exact physical configuration remains unverified. The [implementation specification](../docs/IPHONE_IMPLEMENTATION_2026-10-26.md) defines the first proof; [full parity requirements](../docs/IPHONE_PARITY_2026-10-22.md) remain the product target. This is not an accepted iPhone release.
+Version 0.3 is the iPhone development candidate for the Android 0.20.0, build 47 feature set. The acceptance target is an iPhone 17 Pro on iOS 26.6.2. The prior iPhone 0.2 engineering build used a diagnostics screen as its home screen. This version opens on the map. Hardware acceptance and recipient distribution are pending.
 
-## Build on macOS
+## Using the planner
 
-The owner corrected the hardware context on 27 October 2026: no Mac; available devices are an iPad and a Windows Surface. Engineering checks passed: 74 tests and both unsigned app build variants. A signing, installation and device-preparation route compatible with that equipment remains to be established. Hosted macOS CI does not imply owner Mac access. The [macOS reference](../docs/IPHONE_MAC_SETUP.md) applies only to an available build host; do not present its local Xcode steps as the owner's workflow.
+Choose **Place**, **Route** or **Itinerary** on the map. Select an origin and destination from a map pin, typed coordinates, address search, current location or the saved library. While a trip is running, the app distinguishes emulated output from the last verified real fix. Selecting a point or opening a saved plan changes the draft. Starting a trip is a separate action.
 
-Install full Xcode, its command line tools and Rust (Cargo/rustup). No Apple credentials are required for the unsigned validation builds.
+Each destination has a travel mode, speed and stay settings. Itineraries can combine modes. Named hiking trails use mapped trail geometry. Park, walk and return are separate stages. Archive a plan to keep its available route geometry. Source coverage and network availability affect searches and fresh routes. GPS output transmits latitude and longitude. Displayed speeds, headings and altitude calculated by the planner should be verified independently against the fields that iOS actually gives another app.
+
+The **Saved** tab supports named places, routes, itineraries, aliases, favorites and Android v1 backup import/export. Drafts and journey recordings use separate private files. The **Recordings** tab distinguishes real journeys, accepted device output and preview samples. Check **Setup → Output diagnostics** to compare the planned position, a transport acknowledgement and an independent Core Location observation.
+
+## Installation and hardware acceptance
+
+The recipient workflow uses a privately signed download and the Mac assistant. The operator signs the iPhone app for the registered device and signs and notarizes the Mac assistant. The assistant uses the installed Xcode to check the developer image when required. On USB the phone owner authorizes pairing and any prompts. The assistant transfers the pairing record to the app. Pairing material is excluded from plan backups. [Mac assistant](MacSetup/README.md)
+
+The product requirement is a single iPhone app during use. A computer or a second app required during playback would fail that requirement. Previously configured local tunnel connections remain available for diagnostics. Test standalone on a separate authorized phone on the target OS before delivering the recipient download.
+
+| Test | Required observation |
+| --- | --- |
+| Installation | Open the signed Mac assistant, connect the test phone, approve setup and open Mirage. Record any extra installations or manual steps. |
+| Stationary location | With the Mac disconnected and any third-party tunnel switched off, choose a point. A separate location app reports the point. |
+| Moving itinerary | Drive, stop, walk and arrive. Check that another app shows movement in the expected order while Mirage is in the background. |
+| Locked phone and network changes | Lock and unlock during a trip, then switch Wi-Fi and cellular. Compare the expected path and timing to observations, including gaps. |
+| Stop and recovery | Stop mid-route and after a stay. Confirm a fresh physical fix in Mirage and in the other app. Repeat after interrupting a trip and relaunching. |
+| Saved data and upgrade | Install over an earlier signed build on the test phone. Verify saved places, Android imports, recordings and interrupted-trip decisions. |
+
+A successful simulator test or signed build cannot establish any of the device-wide observations above.
+
+## Building for development
+
+The app targets iOS 17 or newer. On a Mac with full Xcode, run the following commands from the repository root. Simulator builds use the explicit preview output.
 
 ```sh
 swift test --package-path ios/MirageCore
@@ -16,28 +39,13 @@ xcodebuild -project ios/Mirage.xcodeproj -scheme Mirage \
   CODE_SIGNING_ALLOWED=NO build
 ```
 
-The project generator is pinned to XcodeGen 2.44.1 at `21ac9944b0ab546a07422dbed86f33dd2ebd76f8`. Generated files and build outputs are ignored. The ordinary target includes explicit preview output and rejects device output. It does not silently simulate success.
-
-For the actual native developer-service transport:
+For the native device output, build the pinned Rust bridge and link it into the device target. The signing workflow provisions the device app separately. The unsigned package is for engineering inspection. [Bridge and protocol](DeviceBridge/README.md)
 
 ```sh
 rustup toolchain install 1.90.0 --profile minimal
-cargo +1.90.0 test --locked --manifest-path ios/DeviceBridge/Cargo.toml
 rustup target add --toolchain 1.90.0 aarch64-apple-ios
+cargo +1.90.0 test --locked --manifest-path ios/DeviceBridge/Cargo.toml
 bash ios/scripts/build-device-bridge.sh aarch64-apple-ios
+bash ios/scripts/generate-project.sh
 bash ios/scripts/build-device-app.sh
 ```
-
-The device script compiles without signing. To install, configure a development team and the same bridge settings in Xcode, sign for the owner's phone, and establish the Remote Pairing/cryptex developer-service/tunnel prerequisites described in [DeviceBridge](DeviceBridge/README.md). Do not distribute pairing records or sign using credentials committed to the repository. This app verifies existing Remote Pairing; it does not provision the loopback VPN, start PIN pairing or prepare the cryptex developer image. Classic lockdown records are rejected. Physical operation is unverified until the device acceptance matrix passes.
-
-## What the candidate does
-
-- Explicitly selects device output or preview; supports static point, synthetic route, pause/resume, hold and Stop.
-- Separately shows planned, transport-sent and independently observed Core Location coordinates.
-- Retains a recovery marker across relaunch; requires fresh explicitly non-simulated location after clear.
-- Reads/writes local saved places and Android version 1 backups, preserving full template metadata and archived geometry. Import validates the complete input before atomic replacement. Loading never starts playback.
-- Plays archived route geometry as a proof trace, clearly without claiming scheduling, realism or provider parity.
-
-The full planner, provider routing, hiking, bundled offline dictation, live itinerary edits and CarPlay acceptance remain outstanding. Coordinates are the only supported transport fields. Background execution is deliberately marked unverified and the driving loop pauses; always perform Stop and observe fresh real location before treating the device as recovered.
-
-Validation status and evidence: [iPhone validation record](../docs/IPHONE_VALIDATION_2026-10-26.md). The GitHub workflow compiles both target variants, executes core/bridge tests and runs native UI checks. None of those tests substitutes for signed physical-device verification.

@@ -79,6 +79,36 @@ final class MirageUITests: XCTestCase {
         capture(app, name: "Saved place reopened on map before playback")
     }
 
+    func testMapStartsExplicitPreviewAndCanPauseAndStopOfflineFlight() {
+        let app = XCUIApplication()
+        app.launch()
+        openDiagnostics(app)
+        app.segmentedControls.buttons["Preview only"].tap()
+        app.tabBars.buttons["Map"].tap()
+        if app.buttons["Start new"].exists {
+            show(app.buttons["Start new"], in: app); app.buttons["Start new"].tap()
+            app.buttons["Clear this draft"].tap()
+        }
+        app.segmentedControls.buttons["Route"].tap()
+        app.buttons["planner-travel-mode"].tap()
+        app.buttons["Fly"].tap()
+        for (field, point) in [("choose-start", "33.9425,-118.4081"), ("choose-next", "37.6213,-122.3790")] {
+            show(app.buttons[field], in: app); app.buttons[field].tap()
+            let text = app.textFields["stop-address"]
+            text.tap(); text.typeText(point)
+            app.buttons["use-entered-coordinate"].tap()
+        }
+        let start = app.buttons["start-plan"]
+        show(start, in: app); XCTAssertEqual(start.label, "Start preview"); start.tap()
+        let pause = app.buttons["Pause"]
+        XCTAssertTrue(pause.waitForExistence(timeout: 10)); show(pause, in: app); pause.tap()
+        XCTAssertTrue(app.buttons["Resume"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["sequence-playback-status"].label, "Paused")
+        capture(app, name: "Native planner pauses a flight preview")
+        app.buttons["Stop"].tap()
+        XCTAssertTrue(app.buttons["start-plan"].waitForExistence(timeout: 5))
+    }
+
     func testPreviewZoomUsesSeparateWordingAndStopsWithPlayback() {
         let app = XCUIApplication()
         app.launch()

@@ -145,7 +145,7 @@ assert info['MirageNativeDeviceBridge'] == 'enabled'
 exe = app / info['CFBundleExecutable']
 assert subprocess.check_output(['xcrun','lipo','-archs',str(exe)], text=True).strip() == 'arm64'
 symbols = subprocess.check_output(['nm','-g',str(exe)], text=True)
-for symbol in ('create','connect','set','clear','destroy'):
+for symbol in ('create','connect','connect_local','set','clear','destroy'):
     assert re.search(r'\b_mirage_device_' + symbol + r'\s*$', symbols, re.M)
 record = {'schema':1, 'source_commit':sys.argv[3], 'configuration':'Release', 'native_device_bridge_verified':True,
           'bridge_sha256':hashlib.sha256(pathlib.Path(sys.argv[4]).read_bytes()).hexdigest(),

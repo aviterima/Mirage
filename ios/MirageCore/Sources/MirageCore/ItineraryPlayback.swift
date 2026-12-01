@@ -57,6 +57,8 @@ public struct ItineraryPlayback: Sendable {
     public private(set) var held = false
     public private(set) var phase: Phase = .traveling
     public private(set) var scale: Double = 1
+    public private(set) var usesDriveEstimate = true
+    public private(set) var driveOffsetMph = 5.0
     private var previousTime: Double
     private var undo: EditSnapshot?
 
@@ -79,10 +81,12 @@ public struct ItineraryPlayback: Sendable {
         let index: Int, elapsed: Double, scale: Double
         let phase: Phase
         let paused: Bool, held: Bool
+        let usesDriveEstimate: Bool?, driveOffsetMph: Double?
     }
 
     public var cursor: Cursor {
-        Cursor(index: index, elapsed: elapsed, scale: scale, phase: phase, paused: paused, held: held)
+        Cursor(index: index, elapsed: elapsed, scale: scale, phase: phase, paused: paused, held: held,
+               usesDriveEstimate: usesDriveEstimate, driveOffsetMph: driveOffsetMph)
     }
 
     public init(legs: [ItineraryLeg], restoring cursor: Cursor, at time: Double) throws {
@@ -101,6 +105,9 @@ public struct ItineraryPlayback: Sendable {
         scale = cursor.scale
         paused = cursor.paused
         held = cursor.held
+        usesDriveEstimate = cursor.usesDriveEstimate ?? true
+        driveOffsetMph = cursor.driveOffsetMph ?? 5
+        guard (-10...15).contains(driveOffsetMph) else { throw PlaybackError.invalidDuration }
     }
 
     private static func validate(_ legs: [ItineraryLeg]) throws -> [ItineraryMotion] {
@@ -120,11 +127,18 @@ public struct ItineraryPlayback: Sendable {
         }
     }
 
+    /// Reattach the monotonic clock without representing time spent outside the process as travel.
+    public mutating func restartClock(at time: Double) throws {
+        guard time.isFinite, time >= 0 else { throw PlaybackError.invalidTime }
+        previousTime = time
+    }
+
     public var coordinate: Coordinate {
         let path = paths[index]
         if phase != .traveling, legs[index].arrivalActivity == .outdoor {
             let finiteStay = phase == .staying && !legs[index].stayUntilLeave ? legs[index].dwellSeconds : nil
-            return path.outdoorPosition(at: max(0, elapsed - path.seconds), stay: finiteStay)
+            let baseline = path.seconds + (phase == .arrived && !legs[index].stayUntilLeave ? legs[index].dwellSeconds : 0)
+            return path.outdoorPosition(at: max(0, elapsed - baseline), stay: finiteStay)
         }
         return path.coordinate(at: elapsed)
     }
@@ -153,10 +167,15 @@ public struct ItineraryPlayback: Sendable {
             }
             let leg = legs[index]
             if phase == .traveling {
-                let travel = min(budget, max(0, paths[index].seconds - elapsed))
-                elapsed += travel
-                budget -= travel
-                if elapsed < paths[index].seconds { break }
+                let interval = paths[index].paceInterval(at: elapsed, useEstimate: usesDriveEstimate, offsetMph: driveOffsetMph)
+                let toBoundary = max(0, interval.end - elapsed) / interval.rate
+                if budget < toBoundary {
+                    elapsed += budget * interval.rate
+                    break
+                }
+                elapsed = interval.end
+                budget = max(0, budget - toBoundary)
+                if elapsed < paths[index].seconds { continue }
                 phase = .staying
             }
             if leg.stayUntilLeave { elapsed = min(1e15, elapsed + budget); break }
@@ -191,6 +210,12 @@ public struct ItineraryPlayback: Sendable {
         try advance(to: time)
         guard phase == .staying else { throw PlaybackError.invalidTransition }
         next()
+    }
+    public mutating func setDriveTiming(useEstimate: Bool, offsetMph: Double, at time: Double) throws {
+        guard (-10...15).contains(offsetMph) else { throw PlaybackError.invalidDuration }
+        try advance(to: time)
+        usesDriveEstimate = useEstimate
+        driveOffsetMph = offsetMph
     }
     public mutating func setScale(_ value: Double, at time: Double) throws {
         guard value.isFinite, (1...100).contains(value) else { throw PlaybackError.invalidDuration }
