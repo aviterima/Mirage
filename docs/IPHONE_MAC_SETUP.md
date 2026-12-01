@@ -1,5 +1,7 @@
 # Mirage iPhone proof — conditional macOS build-host reference
 
+This document describes the October 2026 engineering proof. For the current map-first iPhone app, prebuilt Xcode project, USB setup and physical acceptance steps, use the [iPhone 0.3 guide](../ios/README.md) and [Mac assistant guide](../ios/MacSetup/README.md).
+
 Owner target: iPhone 16 Pro Max; the supplied About screenshot shows iOS 26.6.1. The owner corrected the hardware context on 27 October 2026: no Mac; available devices are an iPad and a Windows Surface. These local Xcode instructions do not describe the owner's equipment or their next step. A signing, installation and device-preparation route compatible with that equipment remains to be established. Hosted macOS CI does not imply owner Mac access. The signed installation, Remote Pairing preparation and physical output checks below have **not** been performed by this project. Passing CI does not establish compatibility with that phone/OS.
 
 ## Optional macOS host prerequisites
@@ -59,4 +61,4 @@ The loopback VPN provider, startup and service-port discovery still require vali
 
 Run the [eight-case device acceptance matrix](IPHONE_PARITY_2026-10-22.md#first-device-proof-and-acceptance-gates). Begin with Connect and a static synthetic test point; independently compare Core Location and Google Maps. Stop, then require a fresh real-location observation. Only proceed to moving routes, interruptions, lock/background and extended sessions after the basic cases pass. Mirage's current driving loop stops in the background and marks output uncertain; full background operation remains unfinished.
 
-Record the exact OS build, signed app source commit, setup versions and observed outcomes. Transport acknowledgements, a successful build or the app's own map marker do not prove other apps used the location. Full planning, hiking, offline dictation and CarPlay remain separate parity work.
+Record the exact OS build, signed app source commit, setup versions and observed outcomes. A transport reply records a round trip to the developer service. Check the independent Core Location observation and the Map app’s displayed position. Full planning, hiking, offline dictation and CarPlay remain separate parity work.

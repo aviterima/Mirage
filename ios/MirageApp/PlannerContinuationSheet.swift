@@ -162,7 +162,7 @@ struct PlannerContinuationSheet: View {
             ForEach(Array(review.legs.enumerated()), id: \.offset) { index, leg in
                 VStack(alignment: .leading) {
                     Text("\(index + 1). " + leg.name)
-                    let duration = DateComponentsFormatter.localizedString(from: leg.travelSeconds, unitsStyle: .abbreviated) ?? ""
+                    let duration = Duration.seconds(leg.travelSeconds).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .abbreviated))
                     let stay = leg.stayUntilLeave ? "stay until I leave" : leg.dwellSeconds > 0 ? "\(Int((leg.dwellSeconds / 60).rounded())) min stay" : "no stay"
                     Text([index < review.added ? "Added" : "Retained", leg.mode?.plannerTitle ?? "Travel", duration, stay].filter { !$0.isEmpty }.joined(separator: " · "))
                         .font(.caption).foregroundStyle(.secondary)

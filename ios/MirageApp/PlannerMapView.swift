@@ -41,6 +41,25 @@ struct SavedStopPlannerView: View {
     @State private var joinRevision = 0
 
     var body: some View {
+        draftConfirmations
+        .onAppear {
+            if let directory = try? PrivateFiles.directory() {
+                planner.enableDraftPersistence(at: directory.appendingPathComponent("planner-draft-v1.json"))
+            }
+            loadSelection()
+        }
+        .onDisappear { planner.flushDraft() }
+        .onChange(of: model.running) { _, _ in liveControlsExpanded = false }
+        .onChange(of: scenePhase) { _, phase in if phase != .active { planner.flushDraft() } }
+        .onChange(of: model.plannerSelection) { _, _ in loadSelection() }
+        .onChange(of: observer.lastReal?.timestamp) { _, _ in
+            guard let pendingFix, planner.revision == fixRevision, let fix = observer.lastReal, abs(fix.timestamp.timeIntervalSinceNow) < 30 else { return }
+            useFix(fix, for: pendingFix)
+        }
+        .onChange(of: planner.revision) { _, _ in camera = .automatic }
+    }
+
+    private var plannerScreen: some View {
         Group {
             if model.running { liveLayout }
             else { planningLayout }
@@ -54,6 +73,10 @@ struct SavedStopPlannerView: View {
                 }
             }
         }
+    }
+
+    private var destinationSheets: some View {
+        plannerScreen
         .sheet(item: $planner.picking, onDismiss: {
             if planner.picking == nil { planner.query = ""; planner.cancelSearch() }
         }) { field in
@@ -66,39 +89,21 @@ struct SavedStopPlannerView: View {
         .sheet(isPresented: $showSchedule) {
             TripForecastView(planner: planner, model: model, live: model.running)
         }
-        .sheet(item: $orderProposal) { proposal in
-            NavigationStack {
-                List {
-                    Section("Straight-line distance") {
-                        LabeledContent("Current order", value: String(format: "%.2f mi", proposal.beforeMeters / 1609.344))
-                        LabeledContent("Suggested order", value: String(format: "%.2f mi", proposal.afterMeters / 1609.344))
-                    }
-                    if !proposal.improvesOrder { Text("The nearest-stop search found no shorter order.") }
-                    Section("Proposed sequence") {
-                        ForEach(Array(proposal.stops.enumerated()), id: \.element.id) { index, item in
-                            Text("\(index + 1). " + item.name)
-                        }
-                    }
-                }
-                .navigationTitle("Review suggested order").navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { orderProposal = nil } }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Apply") {
-                            do { try planner.apply(proposal); notice = nil }
-                            catch { notice = error.localizedDescription }
-                            orderProposal = nil
-                        }.disabled(!proposal.improvesOrder)
-                    }
-                }
-            }
-        }
+    }
+
+    private var liveEditingSheets: some View {
+        destinationSheets
+        .sheet(item: $orderProposal) { proposal in orderReview(proposal) }
         .sheet(item: $continuation) { placement in
             PlannerContinuationSheet(model: model, planner: planner, lastReal: lastReal, placement: placement)
         }
         .sheet(item: $upcomingEdit) { snapshot in
             PlannerUpcomingStops(planner: planner, model: model, snapshot: snapshot)
         }
+    }
+
+    private var draftEditingSheets: some View {
+        liveEditingSheets
         .sheet(isPresented: $showReorder) {
             NavigationStack {
                 List {
@@ -124,6 +129,10 @@ struct SavedStopPlannerView: View {
                 await save()
             }
         }
+    }
+
+    private var savedItemConfirmations: some View {
+        draftEditingSheets
         .confirmationDialog("Replace the saved original?", isPresented: Binding(
             get: { replaceOriginal != nil }, set: { if !$0 { replaceOriginal = nil } }), presenting: replaceOriginal) { original in
             Button("Replace " + original.name, role: .destructive) {
@@ -137,6 +146,10 @@ struct SavedStopPlannerView: View {
             Button("Route directly to first destination") { applyJoin(source, connect: false) }
             Button("Cancel", role: .cancel) {}
         } message: { source in Text("The current plan ends away from " + source.originName + ". Choose how to reach the saved route.") }
+    }
+
+    private var draftConfirmations: some View {
+        savedItemConfirmations
         .confirmationDialog("Start a new plan?", isPresented: $confirmReset) {
             Button("Clear this draft", role: .destructive) { clearDraft() }
             Button("Keep editing", role: .cancel) {}
@@ -148,21 +161,34 @@ struct SavedStopPlannerView: View {
             }
             Button("Keep editing", role: .cancel) { confirmKind = nil }
         }
-        .onAppear {
-            if let directory = try? PrivateFiles.directory() {
-                planner.enableDraftPersistence(at: directory.appendingPathComponent("planner-draft-v1.json"))
+    }
+
+    private func orderReview(_ proposal: StopOrderProposal) -> some View {
+        NavigationStack {
+            List {
+                Section("Straight-line distance") {
+                    LabeledContent("Current order", value: String(format: "%.2f mi", proposal.beforeMeters / 1609.344))
+                    LabeledContent("Suggested order", value: String(format: "%.2f mi", proposal.afterMeters / 1609.344))
+                }
+                if !proposal.improvesOrder { Text("The nearest-stop search found no shorter order.") }
+                Section("Proposed sequence") {
+                    ForEach(Array(proposal.stops.enumerated()), id: \.element.id) { index, item in
+                        Text("\(index + 1). " + item.name)
+                    }
+                }
             }
-            loadSelection()
+            .navigationTitle("Review suggested order").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { orderProposal = nil } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Apply") {
+                        do { try planner.apply(proposal); notice = nil }
+                        catch { notice = error.localizedDescription }
+                        orderProposal = nil
+                    }.disabled(!proposal.improvesOrder)
+                }
+            }
         }
-        .onDisappear { planner.flushDraft() }
-        .onChange(of: model.running) { _, _ in liveControlsExpanded = false }
-        .onChange(of: scenePhase) { _, phase in if phase != .active { planner.flushDraft() } }
-        .onChange(of: model.plannerSelection) { _, _ in loadSelection() }
-        .onChange(of: observer.lastReal?.timestamp) { _, _ in
-            guard let pendingFix, planner.revision == fixRevision, let fix = observer.lastReal, abs(fix.timestamp.timeIntervalSinceNow) < 30 else { return }
-            useFix(fix, for: pendingFix)
-        }
-        .onChange(of: planner.revision) { _, _ in camera = .automatic }
     }
 
     private var planningLayout: some View {

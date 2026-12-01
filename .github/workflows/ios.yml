@@ -16,34 +16,52 @@ concurrency:
   cancel-in-progress: true
 jobs:
   swift-and-simulator:
-    runs-on: macos-15
-    timeout-minutes: 30
+    runs-on: ${{ (github.head_ref || github.ref_name) == 'codex/ios-android-parity-20261130' && 'macos-26' || 'macos-15' }}
+    timeout-minutes: 40
+    env:
+      MIRAGE_EXACT_IOS: ${{ (github.head_ref || github.ref_name) == 'codex/ios-android-parity-20261130' && '26.6.2' || '' }}
     steps:
       - uses: actions/checkout@v4
       - name: Select developer tools for the target Mac
+        if: env.MIRAGE_EXACT_IOS == ''
         run: bash ios/scripts/select-ci-xcode.sh
       - name: Toolchain identity
         run: |
           mkdir -p ios/build
           xcodebuild -version | tee ios/build/toolchain.txt
           swift --version | tee -a ios/build/toolchain.txt
+      - name: Request the matching simulator runtime
+        if: env.MIRAGE_EXACT_IOS != ''
+        run: |
+          xcrun simctl list runtimes --json > ios/build/simulator-runtimes.json
+          runtime="com.apple.CoreSimulator.SimRuntime.iOS-${MIRAGE_EXACT_IOS//./-}"
+          available() {
+            jq -e --arg runtime "$runtime" --arg version "$MIRAGE_EXACT_IOS" '.runtimes | any(.identifier == $runtime and .version == $version and .isAvailable == true)' ios/build/simulator-runtimes.json >/dev/null
+          }
+          if ! available; then
+            xcodebuild -downloadPlatform iOS -buildVersion "$MIRAGE_EXACT_IOS" 2>&1 | tee ios/build/exact-runtime-download.log || true
+            xcrun simctl list runtimes --json > ios/build/simulator-runtimes.json
+          fi
+          if available; then
+            xcrun simctl create "iPhone 17 Pro" com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro "$runtime"
+          fi
       - name: Core behavior tests
         run: |
           mkdir -p ios/build
           swift test --package-path ios/MirageCore --parallel --xunit-output "$PWD/ios/build/core-tests.xml"
       - name: Generate native project with pinned XcodeGen
         run: bash ios/scripts/generate-project.sh
-      - name: Compile iPhone simulator app
+      - name: Compile iPhone app and native tests
         run: >-
           xcodebuild -project ios/Mirage.xcodeproj -scheme Mirage
           -sdk iphonesimulator -destination 'generic/platform=iOS Simulator'
-          -derivedDataPath ios/DerivedData CODE_SIGNING_ALLOWED=NO build
+          -derivedDataPath ios/DerivedData CODE_SIGNING_ALLOWED=NO build-for-testing
       - name: Verify compiled simulator bundle identity
         run: >-
           python3 ios/scripts/verify-engineering-bundle.py
           ios/DerivedData/Build/Products/Debug-iphonesimulator/Mirage.app
           iPhoneSimulator ios/build/simulator-bundle-identity.json --version 0.3.0 --build 3
-      - name: Select available iPhone simulator
+      - name: Select requested iPhone simulator
         run: |
           xcrun simctl list devices available -j > ios/build/available-simulators.json
           DEVICE_ID=$(python3 ios/scripts/select-simulator.py ios/build/available-simulators.json ios/build/simulator.json)
@@ -73,6 +91,8 @@ jobs:
             ios/build/native-test-summary.json
             ios/build/toolchain.txt
             ios/build/simulator.json
+            ios/build/simulator-runtimes.json
+            ios/build/exact-runtime-download.log
             ios/build/simulator-bundle-identity.json
             ios/DerivedData/Build/Products/Debug-iphonesimulator/Mirage.app
   device-bridge:
