@@ -91,7 +91,9 @@ struct SavedLibraryView: View {
                             }
                         } icon: { Image(systemName: row.item.kind.libraryIcon) }
                         .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                    }.accessibilityIdentifier("library-item-\(row.item.name)")
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityIdentifier("library-item-\(row.item.name)")
                     Menu {
                         Button("Edit details") { editing = row }
                         Button(row.item.favorite ? "Remove from favorites" : "Add to favorites") {
@@ -100,9 +102,14 @@ struct SavedLibraryView: View {
                             Task { await model.reviseSaved(at: row.id, expected: row.item, replacement: edited) }
                         }
                         Button("Delete", role: .destructive) { deleting = row }
-                    } label: { Image(systemName: "ellipsis.circle") }
-                        .accessibilityLabel("Options for \(row.item.name)")
-                }.buttonStyle(.borderless).disabled(model.libraryBusy)
+                    } label: {
+                        Label("Options for \(row.item.name)", systemImage: "ellipsis.circle")
+                            .labelStyle(.iconOnly)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("library-options-\(row.item.name)")
+                }.disabled(model.libraryBusy)
             }
             Section("Android backup") {
                 Button("Import backup…", action: importBackup).disabled(model.libraryBusy)

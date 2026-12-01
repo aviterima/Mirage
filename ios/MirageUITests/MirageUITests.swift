@@ -79,7 +79,8 @@ final class MirageUITests: XCTestCase {
         capture(app, name: "Saved place reopened on map before playback")
     }
 
-    func testMapStartsExplicitPreviewAndCanPauseAndStopOfflineFlight() {
+    func testPortraitLiveMapHas75PercentClearHeightAndPersistentControlsDuringOfflineFlight() throws {
+        XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
         app.launch()
         openDiagnostics(app)
@@ -101,11 +102,45 @@ final class MirageUITests: XCTestCase {
         let start = app.buttons["start-plan"]
         show(start, in: app); XCTAssertEqual(start.label, "Start preview"); start.tap()
         let pause = app.buttons["Pause"]
-        XCTAssertTrue(pause.waitForExistence(timeout: 10)); show(pause, in: app); pause.tap()
+        XCTAssertTrue(pause.waitForExistence(timeout: 10))
+        XCTAssertTrue(pause.isHittable)
+        let stop = app.buttons["Stop"]
+        XCTAssertTrue(stop.isHittable)
+        let nav = app.navigationBars["Mirage"], tabs = app.tabBars.firstMatch, map = app.maps.firstMatch
+        XCTAssertTrue(map.waitForExistence(timeout: 5))
+        let height = tabs.frame.minY - nav.frame.maxY
+        XCTAssertGreaterThan(height, 0)
+        guard height > 0 else { return }
+        let viewport = CGRect(x: app.frame.minX, y: nav.frame.maxY, width: app.frame.width, height: height)
+        let visibleMap = map.frame.intersection(viewport)
+        XCTAssertFalse(visibleMap.isNull)
+        XCTAssertGreaterThanOrEqual(visibleMap.width / viewport.width, 0.98)
+        let fraction = visibleMap.height / viewport.height
+        let measured = String(format: "Visible map %.1f pt / content %.1f pt = %.4f", visibleMap.height, height, fraction)
+        let measurement = XCTAttachment(string: measured)
+        measurement.name = "Collapsed portrait live map measurement"
+        measurement.lifetime = .keepAlways
+        add(measurement)
+        capture(app, name: "Portrait live map, collapsed controls")
+        XCTAssertGreaterThanOrEqual(fraction, 0.75, measured)
+        XCTAssertGreaterThanOrEqual(min(pause.frame.minY, stop.frame.minY), visibleMap.maxY - 1)
+        let more = app.buttons["toggle-live-controls"]
+        XCTAssertTrue(more.isHittable)
+        XCTAssertFalse(app.buttons["Hold here"].exists)
+        more.tap()
+        XCTAssertTrue(app.buttons["Hold here"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.buttons.matching(identifier: "Pause").count, 1)
+        XCTAssertEqual(app.buttons.matching(identifier: "Stop").count, 1)
+        XCTAssertTrue(pause.isHittable)
+        XCTAssertTrue(stop.isHittable)
+        pause.tap()
         XCTAssertTrue(app.buttons["Resume"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.staticTexts["sequence-playback-status"].label, "Paused")
+        more.tap()
+        XCTAssertFalse(app.buttons["Hold here"].exists)
+        XCTAssertTrue(app.buttons["Resume"].isHittable)
         capture(app, name: "Native planner pauses a flight preview")
-        app.buttons["Stop"].tap()
+        stop.tap()
         XCTAssertTrue(app.buttons["start-plan"].waitForExistence(timeout: 5))
     }
 

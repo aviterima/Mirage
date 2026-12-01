@@ -38,12 +38,22 @@ final class SavedLibraryFlowUITests: XCTestCase {
         XCTAssertTrue(app.buttons["library-item-" + name].waitForExistence(timeout: 5))
     }
 
+    private func openOptions(for name: String, in app: XCUIApplication,
+                             file: StaticString = #filePath, line: UInt = #line) {
+        let options = app.buttons["library-options-" + name].firstMatch
+        XCTAssertTrue(options.waitForExistence(timeout: 5), file: file, line: line)
+        // A SwiftUI menu can expose a wrapper and a nested native button to XCTest.
+        // Use the center of the visible label, as a person would.
+        options.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(app.buttons["Edit details"].waitForExistence(timeout: 5), file: file, line: line)
+    }
+
     func testEditFavoriteAndAliasOpenInPlannerAndDeleteAfterRelaunch() {
         let app = launchIsolated()
         createPlace("Garden", in: app)
-        app.buttons["Options for Garden"].tap()
+        openOptions(for: "Garden", in: app)
         app.buttons["Add to favorites"].tap()
-        app.buttons["Options for Garden"].tap()
+        openOptions(for: "Garden", in: app)
         XCTAssertTrue(app.buttons["Remove from favorites"].waitForExistence(timeout: 5))
         app.buttons["Edit details"].tap()
 
@@ -66,7 +76,7 @@ final class SavedLibraryFlowUITests: XCTestCase {
         app.segmentedControls.buttons["Places"].tap()
         type("Northgate\n", in: app.textFields["library-search"], app: app)
         XCTAssertTrue(item.waitForExistence(timeout: 5))
-        app.buttons["Options for Garden Gate"].tap()
+        openOptions(for: "Garden Gate", in: app)
         XCTAssertTrue(app.buttons["Remove from favorites"].waitForExistence(timeout: 5))
         app.buttons["Remove from favorites"].tap()
         item.tap()
@@ -78,7 +88,7 @@ final class SavedLibraryFlowUITests: XCTestCase {
         XCTAssertFalse(app.buttons["Pause"].exists)
 
         app.tabBars.buttons["Saved"].tap()
-        app.buttons["Options for Garden Gate"].tap()
+        openOptions(for: "Garden Gate", in: app)
         app.buttons["Delete"].tap()
         app.buttons["Delete Garden Gate"].tap()
         XCTAssertTrue(app.staticTexts["No saved places or plans"].waitForExistence(timeout: 5))
@@ -125,10 +135,21 @@ final class SavedLibraryFlowUITests: XCTestCase {
             let button = app.buttons[action]
             reveal(button, in: app)
             button.tap()
+            let search = app.searchFields.firstMatch
+            XCTAssertTrue(search.waitForExistence(timeout: 12), "Files did not open for \(action)")
             let cancel = app.buttons["Cancel"].firstMatch
-            XCTAssertTrue(cancel.waitForExistence(timeout: 10), "Document picker did not open for \(action)")
-            cancel.tap()
-            XCTAssertTrue(app.buttons["library-item-Canyon"].waitForExistence(timeout: 8))
+            if cancel.isHittable {
+                cancel.tap()
+            } else {
+                // Files on iOS 26 can omit a Cancel button inside a folder.
+                // The native document sheet can still be dismissed by its top edge.
+                let top = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.085))
+                let bottom = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8))
+                top.press(forDuration: 0.2, thenDragTo: bottom)
+            }
+            let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: search)
+            XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 8), .completed, "Files stayed open for \(action)")
+            XCTAssertTrue(app.buttons["library-item-Canyon"].isHittable)
         }
         app.terminate()
         app.launch()

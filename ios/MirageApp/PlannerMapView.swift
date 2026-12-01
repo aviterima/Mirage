@@ -8,6 +8,9 @@ struct SavedStopPlannerView: View {
     @ObservedObject var observer: LocationObserver
     var openSetup: () -> Void = {}
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var dynamicType
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+
     @StateObject private var planner = SavedStopPlanner()
     @State private var camera: MapCameraPosition = .automatic
     @State private var pinFor: PlannerField?
@@ -17,6 +20,7 @@ struct SavedStopPlannerView: View {
     @State private var name = ""
     @State private var showHiking = false
     @State private var mapOnly = false
+    @State private var liveControlsExpanded = false
     @State private var applying = false
     @State private var pendingFix: PlannerField?
     @State private var requestID = UUID()
@@ -35,38 +39,17 @@ struct SavedStopPlannerView: View {
 
     enum LiveEdit { case append, replace }
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                map.frame(height: mapOnly ? 460 : 235)
-                if let pinFor {
-                    HStack { Text("Tap the map to place \(fieldName(pinFor).lowercased())."); Spacer()
-                        Button("Cancel") { self.pinFor = nil }
-                    }.font(.subheadline).padding(.horizontal)
-                }
-                if !model.running, let interrupted = model.recoverableTripName {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Label("Interrupted trip", systemImage: "arrow.counterclockwise").font(.headline)
-                        Text(interrupted)
-                        if model.recoveryNeeded { Button("Check iPhone output", action: openSetup) }
-                        HStack {
-                            Button("Resume trip") { Task { await model.resumeInterruptedTrip() } }
-                                .disabled(model.recoveryNeeded || model.stopping || model.busy)
-                            Button("Discard saved progress", role: .destructive) { model.discardInterruptedTrip() }
-                                .disabled(model.busy || model.stopping)
-                        }
-                    }.padding(.horizontal)
-                }
-                if !mapOnly && !model.running { editor.padding(.horizontal) }
-                if let notice { Text(notice).font(.callout).foregroundStyle(.secondary).padding(.horizontal).accessibilityIdentifier("planner-notice") }
-                if !mapOnly && !model.isPlayingItinerary && !model.running { actions.padding(.horizontal) }
-                if model.running || model.isPlayingItinerary { livePanel.padding(.horizontal) }
-            }.padding(.bottom)
+        Group {
+            if model.running { liveLayout }
+            else { planningLayout }
         }
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle("Mirage").navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button(mapOnly ? "Edit plan" : "Map") { mapOnly.toggle() }.accessibilityIdentifier("toggle-planner-map")
+                if !model.running {
+                    Button(mapOnly ? "Edit plan" : "Map") { mapOnly.toggle() }.accessibilityIdentifier("toggle-planner-map")
+                }
             }
         }
         .sheet(item: $planner.picking, onDismiss: {
@@ -75,7 +58,7 @@ struct SavedStopPlannerView: View {
             PlannerPlacePicker(planner: planner, library: model.saved, fieldTitle: fieldName(field),
                 locationTitle: model.running ? "Last real location" : "Current location",
                 onSelect: { choose($0, for: field) },
-                onPin: { planner.picking = nil; pinFor = field; mapOnly = true },
+                onPin: { planner.picking = nil; pinFor = field; mapOnly = true; liveControlsExpanded = false },
                 onLocation: { planner.picking = nil; requestLocation(for: field) })
         }
         .sheet(item: $orderProposal) { proposal in
@@ -158,6 +141,7 @@ struct SavedStopPlannerView: View {
             loadSelection()
         }
         .onDisappear { planner.flushDraft() }
+        .onChange(of: model.running) { _, _ in liveControlsExpanded = false }
         .onChange(of: scenePhase) { _, phase in if phase != .active { planner.flushDraft() } }
         .onChange(of: model.plannerSelection) { _, _ in loadSelection() }
         .onChange(of: observer.lastReal?.timestamp) { _, _ in
@@ -165,6 +149,113 @@ struct SavedStopPlannerView: View {
             useFix(fix, for: pendingFix)
         }
         .onChange(of: planner.revision) { _, _ in camera = .automatic }
+    }
+
+    private var planningLayout: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                map.frame(height: mapOnly ? 460 : 235)
+                if let pinFor {
+                    HStack { Text("Tap the map to place \(fieldName(pinFor).lowercased())."); Spacer()
+                        Button("Cancel") { self.pinFor = nil }
+                    }.font(.subheadline).padding(.horizontal)
+                }
+                if let interrupted = model.recoverableTripName {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label("Interrupted trip", systemImage: "arrow.counterclockwise").font(.headline)
+                        Text(interrupted)
+                        if model.recoveryNeeded { Button("Check iPhone output", action: openSetup) }
+                        HStack {
+                            Button("Resume trip") { Task { await model.resumeInterruptedTrip() } }
+                                .disabled(model.recoveryNeeded || model.stopping || model.busy)
+                            Button("Discard saved progress", role: .destructive) { model.discardInterruptedTrip() }
+                                .disabled(model.busy || model.stopping)
+                        }
+                    }.padding(.horizontal)
+                }
+                if !mapOnly { editor.padding(.horizontal) }
+                if let notice { Text(notice).font(.callout).foregroundStyle(.secondary).padding(.horizontal).accessibilityIdentifier("planner-notice") }
+                if !mapOnly { actions.padding(.horizontal) }
+            }.padding(.bottom)
+        }
+    }
+
+    /// The navigation and tab bars already reserve their safe-area space. At
+    /// ordinary portrait sizes the footer takes 24%, leaving rounding headroom
+    /// above the Android acceptance minimum of 75% unobstructed map height.
+    private var liveLayout: some View {
+        GeometryReader { viewport in
+            if verticalSizeClass == .compact && viewport.size.width > viewport.size.height {
+                HStack(spacing: 0) {
+                    map.frame(width: viewport.size.width * (dynamicType.isAccessibilitySize ? 0.52 : 0.62))
+                    VStack(spacing: 0) {
+                        if liveControlsExpanded { additionalLiveControls }
+                        else { Spacer(minLength: 0) }
+                        liveFooter
+                        if !liveControlsExpanded { Spacer(minLength: 0) }
+                    }.frame(maxWidth: .infinity)
+                }
+            } else {
+                VStack(spacing: 0) {
+                    map.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    if liveControlsExpanded {
+                        additionalLiveControls.frame(height: viewport.size.height * (dynamicType.isAccessibilitySize ? 0.42 : 0.48))
+                    }
+                    liveFooter
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(minHeight: viewport.size.height * 0.24)
+                }
+            }
+        }
+    }
+
+    private var liveFooter: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let field = pinFor {
+                HStack {
+                    Text("Tap the map to place " + fieldName(field).lowercased() + ".")
+                    Spacer()
+                    Button("Cancel") { pinFor = nil; liveAction = nil }
+                }.font(.callout)
+            }
+            Text(model.playbackStatus).font(.headline).lineLimit(dynamicType.isAccessibilitySize ? 1 : 2)
+                .accessibilityIdentifier("sequence-playback-status")
+            ProgressView(value: model.playbackProgress).accessibilityLabel("Trip progress")
+            HStack(spacing: 8) {
+                Button { model.pauseOrResume() } label: {
+                    liveActionLabel(model.paused ? "Resume" : "Pause", icon: model.paused ? "play.fill" : "pause.fill")
+                }.disabled(!model.canPause)
+                Button(role: .destructive) { Task { await model.stop() } } label: {
+                    liveActionLabel("Stop", icon: "stop.fill")
+                }.disabled(model.stopping)
+                Spacer(minLength: 0)
+                Button {
+                    liveControlsExpanded.toggle()
+                } label: {
+                    liveActionLabel(liveControlsExpanded ? "Map" : "Controls", icon: liveControlsExpanded ? "map" : "slider.horizontal.3")
+                }
+                .accessibilityLabel(liveControlsExpanded ? "Collapse live controls" : "Expand live controls")
+                .accessibilityIdentifier("toggle-live-controls")
+            }.buttonStyle(.bordered)
+        }.padding(.horizontal, 12).padding(.vertical, 4)
+    }
+
+    @ViewBuilder private func liveActionLabel(_ title: String, icon: String) -> some View {
+        if dynamicType.isAccessibilitySize || verticalSizeClass == .compact {
+            Image(systemName: icon).font(.system(size: 20, weight: .semibold))
+                .frame(minWidth: 30, minHeight: 32).accessibilityLabel(title)
+        } else {
+            Text(title).font(.subheadline.weight(.semibold)).frame(minHeight: 32)
+        }
+    }
+
+    private var additionalLiveControls: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                if let notice { Text(notice).font(.callout).foregroundStyle(.secondary).accessibilityIdentifier("planner-notice") }
+                livePanel
+            }.frame(maxWidth: .infinity, alignment: .leading).padding()
+        }
     }
 
     private var map: some View {
@@ -365,17 +456,18 @@ struct SavedStopPlannerView: View {
         if !planner.stops.isEmpty { Button("Start new", role: .destructive) { confirmReset = true }.font(.subheadline) }
     }
 
+    private var liveButtonLayout: AnyLayout {
+        dynamicType.isAccessibilitySize || verticalSizeClass == .compact ?
+            AnyLayout(VStackLayout(alignment: .leading, spacing: 10)) : AnyLayout(HStackLayout(spacing: 8))
+    }
+
     @ViewBuilder private var livePanel: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(model.playbackStatus).font(.headline).accessibilityIdentifier("sequence-playback-status")
-            ProgressView(value: model.playbackProgress)
             VoiceTripControls { command in await handlePlannerVoice(command, planner: planner, model: model) }
-            HStack {
-                Button(model.paused ? "Resume" : "Pause") { model.pauseOrResume() }.disabled(!model.canPause)
+            liveButtonLayout {
                 Button("Hold here") { model.hold() }.disabled(!model.canPause)
                 if model.canSkipTravel { Button("Skip leg") { model.skipTravel() } }
                 if model.canLeaveStop { Button("Leave stop") { model.leaveStop() } }
-                Button("Stop", role: .destructive) { Task { await model.stop() } }
             }.buttonStyle(.bordered)
             if model.isPlayingItinerary {
                 if model.canTuneDrive {
@@ -400,13 +492,13 @@ struct SavedStopPlannerView: View {
                 Picker("Playback speed", selection: Binding(get: { model.liveScale }, set: { model.setTimeScale($0) })) {
                     ForEach([1.0,2,5,10,25,50,100], id: \.self) { scale in Text("\(scale.formatted())×").tag(scale) }
                 }
-                HStack {
+                liveButtonLayout {
                     Button("Add after trip") { beginPicker(.next, live: .append) }
                     Button("Reroute from here") { beginPicker(.next, live: .replace) }
                     if model.canUndoItineraryEdit { Button("Undo edit") { model.undoItineraryEdit() } }
                 }.disabled(applying || !model.canEditLiveItinerary)
                 if model.canLeaveStop {
-                    HStack {
+                    liveButtonLayout {
                         Button("Add 5 min") { model.adjustStay(by: 300) }
                         Button("Subtract 5 min") { model.adjustStay(by: -300) }
                     }
