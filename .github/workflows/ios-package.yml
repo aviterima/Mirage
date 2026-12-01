@@ -3,31 +3,24 @@ name: iPhone unsigned engineering package
 on:
   push:
     paths:
-      - "ios/scripts/package-device-app.sh"
+      - "ios/**"
       - ".github/workflows/ios-package.yml"
   workflow_dispatch:
 
 permissions:
   contents: read
-  actions: read
 
 jobs:
   unsigned-iphone-package:
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Download the verified native library
-        uses: actions/download-artifact@v4
-        with:
-          name: iphone-device-build-evidence
-          path: ios
-          run-id: 40434352309
-          github-token: ${{ github.token }}
-      - name: Verify frozen source and native library checksum before linking
-        run: bash ios/scripts/package-device-app.sh --verify-inputs
+      - name: Test and build the checked-out native bridge
+        run: |
+          rustup toolchain install 1.90.0 --profile minimal --target aarch64-apple-ios
+          cargo +1.90.0 test --locked --manifest-path ios/DeviceBridge/Cargo.toml
+          bash ios/scripts/build-device-bridge.sh aarch64-apple-ios
       - name: Generate project with the existing pinned XcodeGen
         run: bash ios/scripts/generate-project.sh
       - name: Build unsigned device-enabled iPhone application

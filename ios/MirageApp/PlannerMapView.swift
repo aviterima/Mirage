@@ -1,0 +1,443 @@
+import SwiftUI
+import MapKit
+import MirageCore
+
+@MainActor
+struct SavedStopPlannerView: View {
+    @ObservedObject var model: ProofModel
+    @ObservedObject var observer: LocationObserver
+    var openSetup: () -> Void = {}
+    @Environment(\.scenePhase) private var scenePhase
+    @StateObject private var planner = SavedStopPlanner()
+    @State private var camera: MapCameraPosition = .automatic
+    @State private var pinFor: PlannerField?
+    @State private var editing: StopChoice?
+    @State private var confirmReset = false
+    @State private var naming = false
+    @State private var name = ""
+    @State private var showHiking = false
+    @State private var mapOnly = false
+    @State private var applying = false
+    @State private var pendingFix: PlannerField?
+    @State private var requestID = UUID()
+    @State private var fixRevision = 0
+    @State private var savingLive = false
+    @State private var showReorder = false
+    @State private var notice: String?
+    @State private var confirmKind: ScenarioKind?
+    @State private var liveAction: LiveEdit?
+
+    enum LiveEdit { case append, replace }
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                map.frame(height: mapOnly ? 460 : 235)
+                if let pinFor {
+                    HStack { Text("Tap the map to place \(fieldName(pinFor).lowercased())."); Spacer()
+                        Button("Cancel") { self.pinFor = nil }
+                    }.font(.subheadline).padding(.horizontal)
+                }
+                if !model.running, let interrupted = model.recoverableTripName {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label("Interrupted trip", systemImage: "arrow.counterclockwise").font(.headline)
+                        Text(interrupted)
+                        if model.recoveryNeeded { Button("Check iPhone output", action: openSetup) }
+                        HStack {
+                            Button("Resume trip") { Task { await model.resumeInterruptedTrip() } }
+                                .disabled(model.recoveryNeeded || model.stopping || model.busy)
+                            Button("Discard saved progress", role: .destructive) { model.discardInterruptedTrip() }
+                                .disabled(model.busy || model.stopping)
+                        }
+                    }.padding(.horizontal)
+                }
+                if !mapOnly && !model.running { editor.padding(.horizontal) }
+                if let notice { Text(notice).font(.callout).foregroundStyle(.secondary).padding(.horizontal).accessibilityIdentifier("planner-notice") }
+                if !mapOnly && !model.isPlayingItinerary && !model.running { actions.padding(.horizontal) }
+                if model.running || model.isPlayingItinerary { livePanel.padding(.horizontal) }
+            }.padding(.bottom)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .navigationTitle("Mirage").navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(mapOnly ? "Edit plan" : "Map") { mapOnly.toggle() }.accessibilityIdentifier("toggle-planner-map")
+            }
+        }
+        .sheet(item: $planner.picking, onDismiss: {
+            if planner.picking == nil { planner.query = ""; planner.cancelSearch() }
+        }) { field in
+            PlannerPlacePicker(planner: planner, library: model.saved, fieldTitle: fieldName(field),
+                locationTitle: model.running ? "Last real location" : "Current location",
+                onSelect: { choose($0, for: field) },
+                onPin: { planner.picking = nil; pinFor = field; mapOnly = true },
+                onLocation: { planner.picking = nil; requestLocation(for: field) })
+        }
+        .sheet(isPresented: $showReorder) {
+            NavigationStack {
+                List {
+                    ForEach(planner.stops) { item in Text(item.name) }
+                        .onMove { planner.reorder(from: $0, to: $1) }
+                }.environment(\.editMode, .constant(.active))
+                    .navigationTitle("Reorder stops")
+                    .toolbar { Button("Done") { showReorder = false } }
+            }
+        }
+        .sheet(item: $editing) { choice in
+            PlannerStopEditor(choice: choice) { updated in planner.update(updated); editing = nil }
+        }
+        .sheet(isPresented: $showHiking) {
+            if let origin = planner.stops.last?.point {
+                HikingSheet(origin: origin, location: model.running ? model.liveCoordinate ?? model.planned : lastReal, simulated: model.running) { stops in
+                    planner.addHike(stops); showHiking = false
+                }
+            }
+        }
+        .sheet(isPresented: $naming) {
+            VoiceNameSheet(title: "Save to library", label: "Name", identifier: "plan-name", saveLabel: "Save", name: $name) {
+                await save()
+            }
+        }
+        .confirmationDialog("Start a new plan?", isPresented: $confirmReset) {
+            Button("Clear this draft", role: .destructive) { clearDraft() }
+            Button("Keep editing", role: .cancel) {}
+        }
+        .confirmationDialog("Change the plan type and clear this draft?", isPresented: Binding(
+            get: { confirmKind != nil }, set: { if !$0 { confirmKind = nil } })) {
+            Button("Change plan type", role: .destructive) {
+                guard let next = confirmKind else { return }; clearDraft(); planner.kind = next; confirmKind = nil
+            }
+            Button("Keep editing", role: .cancel) { confirmKind = nil }
+        }
+        .onAppear {
+            if let directory = try? PrivateFiles.directory() {
+                planner.enableDraftPersistence(at: directory.appendingPathComponent("planner-draft-v1.json"))
+            }
+            loadSelection()
+        }
+        .onDisappear { planner.flushDraft() }
+        .onChange(of: scenePhase) { _, phase in if phase != .active { planner.flushDraft() } }
+        .onChange(of: model.plannerSelection) { _, _ in loadSelection() }
+        .onChange(of: observer.lastReal?.timestamp) { _, _ in
+            guard let pendingFix, planner.revision == fixRevision, let fix = observer.lastReal, abs(fix.timestamp.timeIntervalSinceNow) < 30 else { return }
+            useFix(fix, for: pendingFix)
+        }
+        .onChange(of: planner.revision) { _, _ in camera = .automatic }
+    }
+
+    private var map: some View {
+        MapReader { reader in
+            Map(position: $camera) {
+                ForEach(Array(planner.archives.enumerated()), id: \.offset) { _, path in
+                    MapPolyline(coordinates: path.points.map(\.plannerLocation)).stroke(.teal, lineWidth: 5)
+                }
+                if model.running && !model.route.isEmpty {
+                    MapPolyline(coordinates: model.route.map(\.plannerLocation)).stroke(.blue, lineWidth: 4)
+                }
+                ForEach(Array(planner.stops.enumerated()), id: \.element.id) { index, item in
+                    Marker(item.name, systemImage: index == 0 && planner.kind != .place ? "flag.fill" : "mappin",
+                           coordinate: item.point.plannerLocation)
+                        .tint(index == 0 && planner.kind != .place ? .green : .orange)
+                }
+                if let planned = model.planned, model.running {
+                    Annotation(model.mode == .preview ? "Preview position" : "Planned position", coordinate: planned.plannerLocation) {
+                        Image(systemName: "location.north.circle.fill").font(.title).foregroundStyle(.blue, .white)
+                    }
+                }
+            }
+            .simultaneousGesture(SpatialTapGesture().onEnded { value in
+                guard let field = pinFor, let location = reader.convert(value.location, from: .local) else { return }
+                let point = Coordinate(lat: location.latitude, lng: location.longitude)
+                choose(StopChoice(name: "Map pin", address: String(format: "%.5f, %.5f", point.lat, point.lng), point: point), for: field)
+                pinFor = nil; mapOnly = false
+            })
+            .mapControls { MapCompass(); MapScaleView() }
+            .overlay(alignment: .bottomTrailing) {
+                HStack(spacing: 10) {
+                    if let p = model.planned, model.running {
+                        Button { center(p) } label: { Image(systemName: "location.north.fill") }
+                            .accessibilityLabel("Center on playback")
+                    }
+                    Button { camera = .automatic } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
+                        .accessibilityLabel("Fit plan on map")
+                }.padding(10).background(.regularMaterial, in: Capsule()).padding(8)
+            }
+            .accessibilityIdentifier("planner-map")
+        }
+    }
+
+    @ViewBuilder private var editor: some View {
+        Picker("Plan type", selection: Binding(get: { planner.kind }, set: { kind in
+            invalidatePending()
+            if planner.stops.isEmpty || kind == .itinerary || (kind == .route && planner.stops.count <= 2) ||
+                (kind == .place && planner.stops.count <= 1) {
+                planner.kind = kind
+            } else { confirmKind = kind }
+        })) {
+            Text("Place").tag(ScenarioKind.place); Text("Route").tag(ScenarioKind.route); Text("Itinerary").tag(ScenarioKind.itinerary)
+        }.pickerStyle(.segmented).accessibilityIdentifier("plan-kind")
+        if planner.kind != .place {
+            HStack {
+                Label("Travel mode", systemImage: "arrow.triangle.turn.up.right.diamond")
+                Spacer()
+                Picker("Travel mode", selection: Binding(get: { planner.mode }, set: { planner.changeMode($0) })) {
+                    ForEach(TravelMode.allCases, id: \.self) { Text($0.plannerTitle).tag($0) }
+                }.labelsHidden()
+            }
+        }
+        if planner.needsRealStart || planner.stops.isEmpty {
+            pointInput(planner.kind == .place ? "Place" : "Start", field: .start)
+        }
+        ForEach(Array(planner.stops.enumerated()), id: \.element.id) { index, item in
+            stopRow(item, index: index)
+        }
+        if planner.kind != .place && !planner.stops.isEmpty && !planner.needsRealStart &&
+            (planner.kind == .itinerary || planner.stops.count == 1) {
+            pointInput(planner.stops.count == 1 ? "Destination" : "Next stop", field: .next)
+        }
+        if planner.kind != .place && !planner.stops.isEmpty {
+            HStack {
+                Button { showHiking = true } label: { Label("Add hiking trail", systemImage: "figure.hiking") }
+                Spacer()
+                if planner.stops.count > 1 {
+                    if planner.kind == .itinerary {
+                        Button("Reorder") { showReorder = true }
+                    }
+                    Button { planner.reverseStops() } label: { Label("Reverse", systemImage: "arrow.up.arrow.down") }
+                }
+            }.font(.subheadline)
+        }
+        if planner.kind != .place {
+            DisclosureGroup("Trip options") {
+                Picker("Motion", selection: $planner.realism) {
+                    ForEach(Realism.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
+                }
+
+                Toggle("Schedule departure", isOn: Binding(get: { planner.departure != nil }, set: { planner.departure = $0 ? Date().addingTimeInterval(3600) : nil }))
+                if planner.departure != nil {
+                    DatePicker("Departure time", selection: Binding(get: { planner.departure ?? Date() }, set: { planner.departure = $0 }))
+                }
+            }
+        }
+        if !model.running {
+            VoiceTripControls { command in await handlePlannerVoice(command, planner: planner, model: model) }
+        }
+    }
+
+    private func pointInput(_ title: String, field: PlannerField) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            Button { beginPicker(field) } label: {
+                HStack { Image(systemName: "magnifyingglass"); Text("Place, address or coordinates"); Spacer() }
+                    .foregroundStyle(.secondary).padding(11).background(.quaternary, in: RoundedRectangle(cornerRadius: 9))
+            }.accessibilityLabel("Choose \(title.lowercased())").accessibilityIdentifier("choose-\(field.id)")
+            HStack {
+                Button { requestLocation(for: field) } label: { Label(model.running ? "Last real location" : "Current location", systemImage: "location") }
+                Spacer()
+                Button { beginPicker(field) } label: { Label("Saved", systemImage: "bookmark") }
+                Button { invalidatePending(); pinFor = field; mapOnly = true } label: { Label("Pin", systemImage: "mappin.and.ellipse") }
+            }.font(.subheadline).frame(minHeight: 44)
+        }
+    }
+
+    private func stopRow(_ item: StopChoice, index: Int) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(planner.kind == .place ? "Place" : (index == 0 && !planner.needsRealStart ? "Start" : "Stop \(planner.needsRealStart ? index + 1 : index)"))
+                    .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Button(item.name) { beginPicker(.replace(item.id)) }.font(.headline).multilineTextAlignment(.leading)
+                if !item.address.isEmpty { Text(item.address).font(.caption).foregroundStyle(.secondary) }
+                if index > 0 {
+                    Text("\(item.stop.mode.plannerTitle) · \(item.stop.stayUntilLeave ? "Stay until I leave" : "\(item.dwellMinutes) min stay")")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Spacer()
+            Menu {
+                Button("Change place") { beginPicker(.replace(item.id)) }
+                Button("Stop settings") { editing = item }
+                Button("Move up") { planner.move(item.id, by: -1) }.disabled(index == 0)
+                Button("Move down") { planner.move(item.id, by: 1) }.disabled(index == planner.stops.count - 1)
+                Button("Remove", role: .destructive) { planner.remove(item.id) }
+            } label: { Image(systemName: "ellipsis.circle").frame(width: 44, height: 44) }
+                .accessibilityLabel("Options for \(item.name)")
+        }.accessibilityIdentifier("planned-stop-\(index)")
+    }
+
+    @ViewBuilder private var actions: some View {
+        if planner.kind != .place && planner.complete {
+            Button {
+                Task { do { _ = try await planner.prepare(); notice = nil; camera = .automatic; mapOnly = true }
+                    catch { notice = error.localizedDescription } }
+            } label: {
+                if planner.preparing { ProgressView("Calculating route…") }
+                else { Label(planner.archives.isEmpty ? "Calculate route" : "Show route on map", systemImage: "map") }
+            }.disabled(applying || planner.preparing)
+            if !planner.archives.isEmpty {
+                let meters = planner.archives.reduce(0) { $0 + $1.distance }
+                let seconds = planner.archives.reduce(0) { $0 + $1.seconds }
+                Text("\(Measurement(value: meters / 1000, unit: UnitLength.kilometers).formatted(.measurement(width: .abbreviated))) · \(Int(ceil(seconds / 60))) min travel")
+                    .font(.subheadline)
+            }
+        }
+        if let pendingFix { Text("Waiting for \(fieldName(pendingFix).lowercased()) location…").font(.caption) }
+        HStack {
+            Button("Save") { savingLive = false; name = planner.name.isEmpty ? planner.sequenceName : planner.name; naming = true }
+                .buttonStyle(.bordered).disabled(!planner.complete || model.libraryBusy || pendingFix != nil).accessibilityIdentifier("save-plan")
+            Button {
+                Task { await startPlan() }
+            } label: { Text(model.mode == .preview ? "Start preview" : "Start on iPhone").frame(maxWidth: .infinity) }
+                .buttonStyle(.borderedProminent)
+                .disabled(!planner.complete || pendingFix != nil || planner.preparing || applying || model.busy || model.stopping)
+                .accessibilityIdentifier("start-plan")
+        }
+        if model.mode == .device && !model.connected {
+            Button("Set up iPhone output", action: openSetup).font(.subheadline)
+        }
+        if !planner.stops.isEmpty { Button("Start new", role: .destructive) { confirmReset = true }.font(.subheadline) }
+    }
+
+    @ViewBuilder private var livePanel: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(model.playbackStatus).font(.headline).accessibilityIdentifier("sequence-playback-status")
+            ProgressView(value: model.playbackProgress)
+            VoiceTripControls { command in await handlePlannerVoice(command, planner: planner, model: model) }
+            HStack {
+                Button(model.paused ? "Resume" : "Pause") { model.pauseOrResume() }.disabled(!model.canPause)
+                Button("Hold here") { model.hold() }.disabled(!model.canPause)
+                if model.canSkipTravel { Button("Skip leg") { model.skipTravel() } }
+                if model.canLeaveStop { Button("Leave stop") { model.leaveStop() } }
+                Button("Stop", role: .destructive) { Task { await model.stop() } }
+            }.buttonStyle(.bordered)
+            if model.isPlayingItinerary {
+                DisclosureGroup("GPS signal") {
+                    Picker("Quality", selection: Binding(get: { model.signalQuality }, set: { model.setSignalQuality($0) })) {
+                        ForEach(PlaybackSignal.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    Button(model.signalGapActive ? "Signal paused" : "Pause signal for 10 seconds") {
+                        model.dropSignal(for: 10)
+                    }.disabled(model.signalGapActive || !model.canEditLiveItinerary)
+                }
+                Picker("Playback speed", selection: Binding(get: { model.liveScale }, set: { model.setTimeScale($0) })) {
+                    ForEach([1.0,2,5,10,25,50,100], id: \.self) { scale in Text("\(scale.formatted())×").tag(scale) }
+                }
+                HStack {
+                    Button("Add after trip") { beginPicker(.next, live: .append) }
+                    Button("Reroute from here") { beginPicker(.next, live: .replace) }
+                    if model.canUndoItineraryEdit { Button("Undo edit") { model.undoItineraryEdit() } }
+                }.disabled(applying || !model.canEditLiveItinerary)
+                if model.canLeaveStop {
+                    HStack {
+                        Button("Add 5 min") { model.adjustStay(by: 300) }
+                        Button("Subtract 5 min") { model.adjustStay(by: -300) }
+                    }
+                }
+                Button("Save active itinerary") { savingLive = true; name = model.routeName; naming = true }
+            }
+        }
+    }
+
+    private var lastReal: Coordinate? {
+        observer.lastReal.map { Coordinate(lat: $0.coordinate.latitude, lng: $0.coordinate.longitude) }
+    }
+
+    private func loadSelection() {
+        guard let item = model.plannerSelection else { return }
+        invalidatePending()
+        let recent = observer.lastReal.flatMap { abs($0.timestamp.timeIntervalSinceNow) <= 30 || model.running ? Coordinate(lat: $0.coordinate.latitude, lng: $0.coordinate.longitude) : nil }
+        planner.load(item, real: recent); model.plannerSelection = nil; mapOnly = false; notice = nil
+    }
+
+    private func clearDraft() {
+        invalidatePending(); pinFor = nil; liveAction = nil; notice = nil; planner.clear(); mapOnly = false; camera = .automatic
+    }
+
+    private func invalidatePending() { pendingFix = nil; requestID = UUID() }
+
+    private func beginPicker(_ field: PlannerField, live: LiveEdit? = nil) {
+        liveAction = live; invalidatePending(); pinFor = nil; notice = nil; planner.startPicker(field)
+    }
+
+    private func choose(_ item: StopChoice, for field: PlannerField) {
+        invalidatePending()
+        var choice = item
+        if field == .next && !choice.stop.ownRoutingPreferences {
+            choice.stop.mode = planner.mode; choice.stop.avgMph = planner.mode.plannerSpeed
+        }
+        if let action = liveAction, model.isPlayingItinerary {
+            planner.picking = nil; liveAction = nil
+            Task { await liveEdit(action, choice: choice) }
+        } else { liveAction = nil; planner.select(choice, for: field); notice = nil }
+    }
+
+    private func requestLocation(for field: PlannerField) {
+        invalidatePending()
+        if let fix = observer.lastReal, model.running || abs(fix.timestamp.timeIntervalSinceNow) <= 30 {
+            useFix(fix, for: field); return
+        }
+        if model.running { notice = "No real location was captured before playback."; return }
+        pendingFix = field; fixRevision = planner.revision; let id = requestID; observer.request()
+        Task {
+            try? await Task.sleep(for: .seconds(30))
+            guard requestID == id, pendingFix != nil else { return }
+            invalidatePending(); notice = "Current location is unavailable. Check location permission, select a pin, or search for a place."
+        }
+    }
+
+    private func useFix(_ fix: CLLocation, for field: PlannerField) {
+        let point = Coordinate(lat: fix.coordinate.latitude, lng: fix.coordinate.longitude)
+        var selected = StopChoice(name: model.running ? "Last real location" : "Current location", point: point)
+        selected.realOrigin = !model.running && planner.kind != .place
+        choose(selected, for: field); center(point)
+    }
+
+    private func center(_ point: Coordinate) {
+        camera = .region(MKCoordinateRegion(center: point.plannerLocation, latitudinalMeters: 1800, longitudinalMeters: 1800))
+    }
+
+    private func fieldName(_ field: PlannerField) -> String {
+        switch field { case .start: return planner.kind == .place ? "Place" : "Start"
+        case .next: return planner.stops.count < 2 ? "Destination" : "Next stop"
+        case .replace: return "Place" }
+    }
+
+    private func save() async {
+        let candidate = savingLive ? planner.scenario(forActive: model.activeItineraryLegs, named: name) : planner.scenario(named: name)
+        guard let item = candidate else { notice = "Choose a valid name and complete the plan."; return }
+        if await model.saveScenario(item) { planner.name = item.name; notice = "\(item.name) saved." }
+        else { notice = model.status }
+    }
+
+    private func startPlan() async {
+        guard !applying, pendingFix == nil, planner.complete, let first = planner.stops.first else { return }
+        applying = true; defer { applying = false }
+        let revision = planner.revision
+        do {
+            let legs = planner.kind == .place ? [] : try await planner.prepare()
+            if !model.connected { await model.connect() }
+            guard revision == planner.revision else { throw PlannerIssue.edited }
+            model.use(first.point)
+            guard model.canRun else { notice = model.status; return }
+            if planner.kind == .place { await model.setPoint() }
+            else { await model.playItinerary(legs, name: planner.name.isEmpty ? planner.sequenceName : planner.name, departure: planner.departure) }
+            notice = model.status
+        } catch { notice = error.localizedDescription }
+    }
+
+    private func liveEdit(_ action: LiveEdit, choice: StopChoice) async {
+        guard !applying, model.canEditLiveItinerary, let session = model.liveItineraryID else { return }
+        if action == .replace && !model.paused { model.pauseOrResume() }
+        let origin = action == .append ? model.endOfItinerary : model.liveCoordinate
+        guard let origin else { notice = "No active route position is available."; return }
+        applying = true; defer { applying = false }
+        do {
+            let legs = try await planner.liveLegs(from: origin, stops: [choice])
+            guard model.canEditLiveItinerary, session == model.liveItineraryID,
+                  origin == (action == .append ? model.endOfItinerary : model.liveCoordinate) else {
+                notice = "The active route changed. Choose the destination again."; return
+            }
+            if action == .append { model.appendItinerary(legs) }
+            else { model.replaceItinerary(legs) }
+            notice = model.status
+        } catch { notice = error.localizedDescription }
+    }
+}

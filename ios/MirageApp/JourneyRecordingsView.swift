@@ -40,7 +40,7 @@ struct JourneyRecordingsView: View {
                     }.disabled(!model.canStartRealRecording)
                         .accessibilityIdentifier("record-real-journey")
                     if model.connected || model.running || model.busy || model.stopping || model.recoveryNeeded {
-                        Text("Use Stop / Clear in Device proof and wait for real-location recovery before recording a real journey.")
+                        Text("Use Stop / Clear in Setup and wait for real-location recovery before recording a real journey.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Text("Start while this app is open. Real recording continues with the location indicator when you switch apps or lock the screen.")
@@ -49,7 +49,7 @@ struct JourneyRecordingsView: View {
                         recordings.start(model.mode == .preview ? .preview : .emulated)
                     }.disabled(recordings.recording).accessibilityIdentifier("record-emulated-day")
                     Text(model.mode == .preview ? "Preview recordings are labeled separately; they do not represent changed iPhone location." :
-                        "Captures acknowledged output across sessions. iPhone output stops or becomes unverified in the background; those intervals are gaps.")
+                        "Captures acknowledged output across sessions. Gaps mark intervals without acknowledged output.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -86,13 +86,11 @@ struct JourneyRecordingsView: View {
             }
             await recordings.reload()
         }
-        .alert("Name recording", isPresented: Binding(get: { renameID != nil }, set: { if !$0 { renameID = nil } })) {
-            TextField("Recording name", text: $name).accessibilityIdentifier("recording-name")
-            Button("Save name") {
-                if let id = renameID { Task { await recordings.rename(id, to: name) } }
-                renameID = nil
-            }.disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || name.count > 160)
-            Button("Cancel", role: .cancel) { renameID = nil }
+        .sheet(isPresented: Binding(get: { renameID != nil }, set: { if !$0 { renameID = nil } })) {
+            VoiceNameSheet(title: "Name recording", label: "Recording name", identifier: "recording-name",
+                          saveLabel: "Save name", name: $name) {
+                if let id = renameID { await recordings.rename(id, to: name) }
+            }
         }
         .confirmationDialog("Delete this recording and its locations?", isPresented: Binding(
             get: { deleteItem != nil }, set: { if !$0 { deleteItem = nil } }), titleVisibility: .visible) {

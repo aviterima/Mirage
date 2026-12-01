@@ -4,6 +4,7 @@ final class JourneyRecordingUITests: XCTestCase {
     func testPreviewRecordingSourceSaveRenameAndExplicitReplay() {
         let app = XCUIApplication()
         app.launch()
+        openDiagnostics(in: app)
         app.segmentedControls.buttons["Preview only"].tap()
         app.buttons["connect-output"].tap()
         XCTAssertTrue(app.buttons["Connected"].waitForExistence(timeout: 5))
@@ -12,11 +13,11 @@ final class JourneyRecordingUITests: XCTestCase {
         XCTAssertTrue(record.waitForExistence(timeout: 5))
         XCTAssertEqual(record.label, "Record preview positions")
         XCTAssertFalse(app.buttons["record-real-journey"].isEnabled, "Connected output must be cleared before real recording")
-        XCTAssertTrue(app.staticTexts["Use Stop / Clear in Device proof and wait for real-location recovery before recording a real journey."].exists)
+        XCTAssertTrue(app.staticTexts["Use Stop / Clear in Setup and wait for real-location recovery before recording a real journey."].exists)
         XCTAssertFalse(app.buttons["stop-recording"].exists)
         record.tap()
         XCTAssertTrue(app.buttons["stop-recording"].waitForExistence(timeout: 5))
-        app.tabBars.buttons["Device proof"].tap()
+        openDiagnostics(in: app)
         app.buttons["set-test-point"].tap()
         XCTAssertTrue(app.staticTexts["Preview only. No device output."].waitForExistence(timeout: 5))
         app.tabBars.buttons["Recordings"].tap()
@@ -28,7 +29,7 @@ final class JourneyRecordingUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Recording saved. You can rename it or replay it."].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["record-real-journey"].isEnabled, "Running preview cannot be mixed into real recording")
         capture(app, "Saved preview and real-recording guard")
-        app.tabBars.buttons["Device proof"].tap()
+        openDiagnostics(in: app)
         app.buttons["stop-output"].tap()
         XCTAssertTrue(app.staticTexts["Preview stopped. No device output was changed."].waitForExistence(timeout: 5))
         app.buttons["connect-output"].tap()
@@ -39,9 +40,8 @@ final class JourneyRecordingUITests: XCTestCase {
         let id = String(rename.identifier.dropFirst("rename-recording-".count))
         rename.tap()
         XCTAssertTrue(app.staticTexts["Name recording"].waitForExistence(timeout: 5))
-        // UIKit's SwiftUI alert bridge exposes the placeholder but drops the SwiftUI
-        // identifier, and may report the same modal as Alert or Sheet across runtimes.
-        let field = app.textFields.matching(NSPredicate(format: "placeholderValue == %@", "Recording name")).firstMatch
+        XCTAssertTrue(app.buttons["Dictate recording name"].exists)
+        let field = app.textFields["recording-name"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         XCTAssertTrue(field.isHittable)
         field.tap()
@@ -61,10 +61,17 @@ final class JourneyRecordingUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Preview only; iPhone location will not change."].exists)
         capture(app, "Explicit preview replay confirmation")
         start.tap()
-        app.tabBars.buttons["Device proof"].tap()
+        openDiagnostics(in: app)
         XCTAssertTrue(app.staticTexts["Preview only. No device output."].waitForExistence(timeout: 5))
         app.buttons["stop-output"].tap()
         XCTAssertTrue(app.staticTexts["Preview stopped. No device output was changed."].waitForExistence(timeout: 5))
+    }
+
+    private func openDiagnostics(in app: XCUIApplication) {
+        app.tabBars.buttons["Setup"].tap()
+        if !app.buttons["connect-output"].exists {
+            app.buttons["output-diagnostics"].tap()
+        }
     }
 
     private func scrollTo(_ element: XCUIElement, in app: XCUIApplication) {

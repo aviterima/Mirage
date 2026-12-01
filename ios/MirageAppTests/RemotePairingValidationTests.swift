@@ -90,6 +90,32 @@ final class RemotePairingValidationTests: XCTestCase {
         }
     }
 
+    func testConsumesOnlyTheExactUSBSetupNameAndPreservesInvalidInput() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? fm.removeItem(at: root) }
+        let docs = root.appendingPathComponent("Documents", isDirectory: true)
+        let storage = root.appendingPathComponent("Private", isDirectory: true)
+        try fm.createDirectory(at: docs, withIntermediateDirectories: true)
+        try fm.createDirectory(at: storage, withIntermediateDirectories: true)
+        let destination = storage.appendingPathComponent("pairing.plist")
+        let incoming = docs.appendingPathComponent("MirageSetup.mobiledevicepairing")
+        let unrelated = docs.appendingPathComponent("other.plist")
+        let keys = try encode(validRecord())
+        try keys.write(to: unrelated)
+        XCTAssertEqual(try PrivateFiles.consumeTransferredPairing(in: docs, destination: destination), .absent)
+        try keys.write(to: incoming)
+        XCTAssertEqual(try PrivateFiles.consumeTransferredPairing(in: docs, destination: destination), .imported)
+        XCTAssertEqual(try Data(contentsOf: destination), keys)
+        XCTAssertFalse(fm.fileExists(atPath: incoming.path))
+        XCTAssertTrue(fm.fileExists(atPath: unrelated.path))
+        let rejected = Data("invalid".utf8)
+        try rejected.write(to: incoming)
+        XCTAssertThrowsError(try PrivateFiles.consumeTransferredPairing(in: docs, destination: destination))
+        XCTAssertEqual(try Data(contentsOf: incoming), rejected)
+        XCTAssertEqual(try Data(contentsOf: destination), keys)
+    }
+
     private func validRecord() throws -> [String: Any] {
         let privateKey = try Curve25519.Signing.PrivateKey(rawRepresentation: Data((0..<32).map { UInt8($0) }))
         return ["public_key": privateKey.publicKey.rawRepresentation,

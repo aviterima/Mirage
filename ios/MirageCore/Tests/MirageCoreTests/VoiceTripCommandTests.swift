@@ -8,6 +8,7 @@ final class VoiceTripCommandTests: XCTestCase {
         XCTAssertEqual(TripVoiceCommand.parse("Pause trip."), .pause)
         XCTAssertEqual(TripVoiceCommand.parse("where am I?"), .status)
         XCTAssertEqual(TripVoiceCommand.parse("reverse stops"), .reverse)
+        XCTAssertEqual(TripVoiceCommand.parse("jump to arrival"), .skip)
     }
 
     func testSpokenAndNumericPositionsAndDurations() {
@@ -35,6 +36,24 @@ final class VoiceTripCommandTests: XCTestCase {
         for invalid in ["walk to Work then stay for zero minutes", "walk to Work then delete Home",
                         "fly to Airport; stay forever", "stay at home", "walk to Home;"] {
             XCTAssertNil(TripVoiceCommand.parse(invalid), invalid)
+        }
+    }
+
+    func testPartialDictationReplacesOnlyTheCurrentUtterance() {
+        let field = VoiceFieldInput.text
+        XCTAssertEqual(field.value(initial: "San", hypothesis: "Die"), "San Die")
+        XCTAssertEqual(field.value(initial: "San", hypothesis: "Diego"), "San Diego")
+        XCTAssertEqual(VoiceFieldInput.alias.value(initial: "Office", hypothesis: "My workplace"), "Office\nMy workplace")
+        XCTAssertNil(field.value(initial: "unchanged", hypothesis: " "))
+    }
+
+    func testQuantityReplacesPreviousNumericValueAndRequiresTheWholeNumber() {
+        let field = VoiceFieldInput.quantity
+        XCTAssertEqual(field.value(initial: "5", hypothesis: "two point five miles"), "2.5")
+        XCTAssertEqual(field.value(initial: "5", hypothesis: "25.75 mph"), "25.75")
+        XCTAssertEqual(field.value(initial: "", hypothesis: "twenty-five minutes"), "25")
+        for invalid in ["", "about four miles", "-5", "2.3.4", "two hundred extra", "one point maybe"] {
+            XCTAssertNil(field.value(initial: "11", hypothesis: invalid), invalid)
         }
     }
 }

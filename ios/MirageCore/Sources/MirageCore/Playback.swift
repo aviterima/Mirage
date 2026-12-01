@@ -126,7 +126,7 @@ public struct RoutePlayback: Sendable {
         else { state = .arrived }
     }
 
-    private func coordinate(at progress: Double) -> Coordinate {
+    func coordinate(at progress: Double) -> Coordinate {
         if progress <= 0 { return points[0] }
         if progress >= 1 { return points[points.count - 1] }
         guard distanceMeters > 0 else { return points[0] }
@@ -150,13 +150,13 @@ public struct RoutePlayback: Sendable {
         if result < -180 { result += 360 }
         return result
     }
-    private static func distance(_ a: Coordinate, _ b: Coordinate) -> Double {
+    static func distance(_ a: Coordinate, _ b: Coordinate) -> Double {
         let latitude = radians(b.lat - a.lat)
         let longitude = radians(longitudeDelta(a.lng, b.lng))
         let haversine = pow(sin(latitude / 2), 2) + cos(radians(a.lat)) * cos(radians(b.lat)) * pow(sin(longitude / 2), 2)
         return 6_371_000 * 2 * asin(sqrt(min(1, max(0, haversine))))
     }
-    private static func interpolate(_ a: Coordinate, _ b: Coordinate, fraction: Double) -> Coordinate {
+    static func interpolate(_ a: Coordinate, _ b: Coordinate, fraction: Double) -> Coordinate {
         let lat1 = radians(a.lat), lon1 = radians(a.lng)
         let lat2 = radians(b.lat), lon2 = radians(b.lng)
         let angle = distance(a, b) / 6_371_000

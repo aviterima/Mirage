@@ -5,11 +5,27 @@ import SwiftUI
 
 enum PrivateFiles {
     static func directory() throws -> URL {
+        #if DEBUG && targetEnvironment(simulator)
+        if let testFolder = simulatorTestFolder {
+            try FileManager.default.createDirectory(at: testFolder, withIntermediateDirectories: true)
+            return testFolder
+        }
+        #endif
         let base = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
             appropriateFor: nil, create: true).appendingPathComponent("Mirage", isDirectory: true)
         try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         return base
     }
+
+    #if DEBUG && targetEnvironment(simulator)
+    private static var simulatorTestFolder: URL? {
+        guard let raw = ProcessInfo.processInfo.environment["MIRAGE_TEST_WORKSPACE"],
+              let id = UUID(uuidString: raw) else { return nil }
+        return FileManager.default.temporaryDirectory
+            .appendingPathComponent("MirageUITests", isDirectory: true)
+            .appendingPathComponent(id.uuidString, isDirectory: true)
+    }
+    #endif
 
     static func pairingURL() throws -> URL { try directory().appendingPathComponent("remote-pairing.plist") }
 
@@ -44,8 +60,12 @@ enum PrivateFiles {
     static func importPairing(from url: URL) throws {
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
-        let values = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
-        guard values.isRegularFile == true, let size = values.fileSize, size > 0, size <= 1024 * 1024 else {
+        try storePairing(from: url, at: pairingURL())
+    }
+
+    private static func storePairing(from url: URL, at destination: URL) throws {
+        let values = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
+        guard values.isRegularFile == true, values.isSymbolicLink != true, let size = values.fileSize, size > 0, size <= 1024 * 1024 else {
             throw RemotePairingFileError.invalidSize
         }
         let file = try FileHandle(forReadingFrom: url)
@@ -53,7 +73,7 @@ enum PrivateFiles {
         var bytes = try file.read(upToCount: 1024 * 1024 + 1) ?? Data()
         defer { bytes.resetBytes(in: bytes.startIndex..<bytes.endIndex) }
         try validateRemotePairing(bytes)
-        var destination = try pairingURL()
+        var destination = destination
         // Protect the directory before writing so even the atomic temporary file is excluded from backup.
         var directory = destination.deletingLastPathComponent()
         var attributes = URLResourceValues()
@@ -61,6 +81,42 @@ enum PrivateFiles {
         try directory.setResourceValues(attributes)
         try bytes.write(to: destination, options: [.atomic, .completeFileProtection])
         try destination.setResourceValues(attributes)
+    }
+
+    enum TransferredPairing { case absent, imported, importedWithSharedCopy }
+
+    /// Finder and the setup assistant deliver exactly this name in the shared Documents folder.
+    /// A file picker import must never remove its source.
+    static func consumeTransferredPairing() throws -> TransferredPairing {
+        #if DEBUG && targetEnvironment(simulator)
+        if simulatorTestFolder != nil { return .absent }
+        #endif
+        let documents = try FileManager.default.url(for: .documentDirectory, in: .userDomainMask,
+            appropriateFor: nil, create: false)
+        return try consumeTransferredPairing(in: documents, destination: pairingURL())
+    }
+
+    static func consumeTransferredPairing(in documents: URL, destination: URL) throws -> TransferredPairing {
+        let incoming = documents.appendingPathComponent("MirageSetup.mobiledevicepairing")
+        guard FileManager.default.fileExists(atPath: incoming.path) else { return .absent }
+
+        let coordinator = NSFileCoordinator(filePresenter: nil)
+        var coordinationError: NSError?
+        var result: Result<TransferredPairing, Error>?
+        coordinator.coordinate(writingItemAt: incoming, options: .forDeleting, error: &coordinationError) { url in
+            result = Result {
+                try storePairing(from: url, at: destination)
+                do {
+                    try FileManager.default.removeItem(at: url)
+                    return .imported
+                } catch {
+                    return .importedWithSharedCopy
+                }
+            }
+        }
+        if let coordinationError { throw coordinationError }
+        guard let result else { throw CocoaError(.fileReadUnknown) }
+        return try result.get()
     }
 }
 

@@ -10,11 +10,12 @@ public struct VoiceJourneyStop: Equatable, Sendable {
 public enum TripVoiceCommand: Equatable, Sendable {
     case addPlace(String), addSaved(String), removeStop(Int), moveStop(from: Int, to: Int)
     case reverse, stay(minutes: Int), extend(minutes: Int), pause, resume, stop, status
-    case leave, scale(Int), undo, help, saveAs(String), journey([VoiceJourneyStop])
+    case leave, skip, scale(Int), undo, help, saveAs(String), journey([VoiceJourneyStop])
 
     public var review: String {
         switch self {
         case .leave: return "Leave this stop"
+        case .skip: return "Advance to the next stop or end this stay"
         case .scale(let factor): return "Set playback to \(factor)×"
         case .undo: return "Undo last itinerary edit"
         case .help: return "Show possible instructions"
@@ -53,7 +54,8 @@ public enum TripVoiceCommand: Equatable, Sendable {
         case "what happens next", "what is next", "what's next", "what’s next", "what are you doing",
              "tell me what happens next", "status", "trip status", "where am i": return .status
         case "reverse", "reverse stops", "reverse route", "swap start and destination": return .reverse
-        case "leave now", "skip ahead", "end this stay": return .leave
+        case "leave now", "end this stay": return .leave
+        case "skip ahead", "jump to arrival": return .skip
         case "undo", "undo last change": return .undo
         case "help", "what can i say": return .help
         default: break
@@ -64,22 +66,7 @@ public enum TripVoiceCommand: Equatable, Sendable {
             return (1..<match.numberOfRanges).compactMap { Range(match.range(at: $0), in: text).map { String(text[$0]) } }
         }
         func count(_ token: String, limit: Int) -> Int? {
-            let value: Int?
-            if token.allSatisfy({ $0.isASCII && $0.isNumber }) {
-                value = Int(token)
-            } else {
-                // Match an entire spelled-out number; NumberFormatter.number(from:)
-                // also accepts partial inputs, which could change the wrong stop.
-                let formatter = NumberFormatter()
-                formatter.locale = Locale(identifier: "en_US")
-                formatter.numberStyle = .spellOut
-                let words = token.lowercased().replacingOccurrences(of: "-", with: " ")
-                guard let candidate = formatter.number(from: token)?.intValue, (1...limit).contains(candidate),
-                      let spelled = formatter.string(from: NSNumber(value: candidate)),
-                      spelled.replacingOccurrences(of: "-", with: " ") == words else { return nil }
-                value = candidate
-            }
-            return value.flatMap { (1...limit).contains($0) ? $0 : nil }
+            voiceWholeNumber(token, in: 1...limit)
         }
         if let v = captures("(?:fast[- ]forward|speed up)(?: to)? (.+?)(?: times|x)?"), let n = count(v[0], limit: 100) { return .scale(n) }
         if let v = captures("(?:stay(?: for)?|set stay to) (.+?) hours?"), let n = count(v[0], limit: 24) { return .stay(minutes: 60 * n) }

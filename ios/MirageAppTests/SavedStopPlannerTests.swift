@@ -81,4 +81,127 @@ final class SavedStopPlannerTests: XCTestCase {
         XCTAssertNotNil(planner.message)
         XCTAssertFalse(planner.searching)
     }
+    func testRoutingUsesProviderGeometryCachesAndInvalidatesAfterEditing() async throws {
+        let bend = Coordinate(lat: 33.59, lng: -112.04)
+        var requests: [TravelMode] = []
+        let planner = SavedStopPlanner(routeProvider: { start, stop in
+            requests.append(stop.mode)
+            return ArchivedRoute(points: [start, bend, stop.point], distance: 300, seconds: 90)
+        })
+        planner.add(home); planner.add(office); planner.setDwell(8, at: 1)
+        planner.changeMode(.walk)
+        let first = try await planner.prepare()
+        XCTAssertEqual(first.first?.points, [home.dest!, bend, office.dest!])
+        XCTAssertEqual(first.first?.dwellSeconds, 480)
+        _ = try await planner.prepare()
+        XCTAssertEqual(requests, [.walk])
+        planner.reverseStops()
+        let reversed = try await planner.prepare()
+        XCTAssertEqual(reversed.first?.points, [office.dest!, bend, home.dest!])
+        XCTAssertEqual(requests, [.walk, .walk])
+    }
+
+    func testFrozenHikeAndNewStopsRoundTripThroughAndroidBackup() async throws {
+        let a = home.dest!, b = office.dest!
+        let c = Coordinate(lat: 33.65, lng: -112.11)
+        let path = ArchivedRoute(points: [a, c, b], distance: 300, seconds: 600)
+        let stop = SavedStop(name: "Hike", point: b, dwellMinutes: 15, mode: .walk, avgMph: 3,
+            ownRoutingPreferences: true, frozenRoute: path, arrivalActivity: .trailhead, stayUntilLeave: true)
+        let planner = SavedStopPlanner(routeProvider: { _,_ in XCTFail("Frozen hiking geometry must be used offline"); throw PlannerIssue.unusableGeometry })
+        planner.add(home); planner.addHike([stop])
+        let legs = try await planner.prepare()
+        XCTAssertEqual(legs[0].points, [a,c,b])
+        XCTAssertTrue(legs[0].stayUntilLeave)
+        let template = try XCTUnwrap(planner.scenario(named: "Mountain loop"))
+        let decoded = try XCTUnwrap(BackupCodec.decode(BackupCodec.encode([template])).first)
+        planner.clear(); planner.load(decoded, real: nil)
+        XCTAssertEqual(planner.stops[1].stop, stop)
+        let reopened = try await planner.prepare()
+        XCTAssertEqual(reopened, legs)
+    }
+
+    func testFailureNeverBuildsStraightLineOrPartiallyAppliesRoute() async {
+        var count = 0
+        let planner = SavedStopPlanner(routeProvider: { origin, stop in
+            count += 1
+            if count == 2 { throw PlannerIssue.noDirections("Walk") }
+            return ArchivedRoute(points: [origin, stop.point], distance: 200, seconds: 20)
+        })
+        planner.add(home); planner.add(office); planner.add(home)
+        do { _ = try await planner.prepare(); XCTFail("Unroutable final leg must block playback") } catch {}
+        XCTAssertTrue(planner.archives.isEmpty)
+        XCTAssertFalse(planner.preparing)
+        XCTAssertEqual(planner.stops.count, 3)
+    }
+
+    func testEditingDuringRouteRequestCancelsCommit() async {
+        let ready = expectation(description: "Started route calculation")
+        var finish: CheckedContinuation<ArchivedRoute, Never>?
+        let planner = SavedStopPlanner(routeProvider: { _,_ in
+            ready.fulfill()
+            return await withCheckedContinuation { finish = $0 }
+        })
+        planner.add(home); planner.add(office)
+        let work = Task { try await planner.prepare() }
+        await fulfillment(of: [ready], timeout: 3)
+        planner.reverseStops()
+        finish?.resume(returning: ArchivedRoute(points: [home.dest!, office.dest!], distance: 1, seconds: 2))
+        do { _ = try await work.value; XCTFail("The current draft differs from the in-flight request") } catch {}
+        XCTAssertTrue(planner.archives.isEmpty)
+        XCTAssertEqual(planner.stops[0].point, office.dest)
+    }
+
+    func testMissingRealStartRemainsExplicitAndImportedDestinationsStayIntact() {
+        let planner = SavedStopPlanner()
+        let saved = SavedScenario(id: "work", name: "Commute", kind: .route, startIsReal: true, dest: office.dest, destName: "Office")
+        planner.load(saved, real: nil)
+        XCTAssertFalse(planner.complete)
+        XCTAssertTrue(planner.needsRealStart)
+        planner.select(StopChoice(saved: home)!, for: .start)
+        XCTAssertTrue(planner.complete)
+        XCTAssertEqual(planner.stops.map(\.name), ["Home", "Office"])
+    }
+
+    func testManualReorderAndActiveTemplateRetainSequence() async throws {
+        let planner = SavedStopPlanner(routeProvider: { start, stop in
+            ArchivedRoute(points: [start,stop.point], distance: 100, seconds: 20)
+        })
+        planner.add(home); planner.add(office); planner.add(home)
+        planner.reorder(from: IndexSet(integer: 2), to: 1)
+        XCTAssertEqual(planner.stops.map(\.name), ["Home","Home","Office"])
+        let legs = try await planner.prepare()
+        let extra = ItineraryLeg(name: "Return", points: [office.dest!, home.dest!], travelSeconds: 20, dwellSeconds: 120)
+        let frozen = try XCTUnwrap(planner.scenario(forActive: legs + [extra], named: "Actual trip"))
+        XCTAssertEqual(frozen.stops.map(\.name), ["Home","Office","Return"])
+        XCTAssertEqual(frozen.stops.last?.dwellMinutes, 2)
+        XCTAssertEqual(frozen.stops.last?.frozenRoute?.points, extra.points)
+    }
+    func testSavedCurrentLocationOriginResolvesAgainWhenLoaded() throws {
+        let planner = SavedStopPlanner()
+        var origin = StopChoice(name: "Current location", point: home.dest!)
+        origin.realOrigin = true
+        planner.select(origin, for: .start)
+        planner.add(office)
+        let item = try XCTUnwrap(planner.scenario(named: "From here"))
+        XCTAssertTrue(item.startIsReal)
+        XCTAssertNil(item.start)
+        let nextReal = Coordinate(lat: 33.75, lng: -112.10)
+        planner.load(item, real: nextReal)
+        XCTAssertEqual(planner.stops.first?.point, nextReal)
+        let fresh = try XCTUnwrap(planner.scenario(named: "Saved again"))
+        XCTAssertTrue(fresh.startIsReal)
+    }
+
+    func testRestoredDraftReopensOnlyAnUnfinishedPicker() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let planner = SavedStopPlanner()
+        planner.enableDraftPersistence(at: url)
+        planner.startPicker(.start); planner.query = "Main"; planner.flushDraft()
+        let open = SavedStopPlanner(); open.enableDraftPersistence(at: url)
+        XCTAssertEqual(open.picking, .start); XCTAssertEqual(open.query, "Main")
+        planner.picking = nil; planner.flushDraft()
+        let closed = SavedStopPlanner(); closed.enableDraftPersistence(at: url)
+        XCTAssertNil(closed.picking); XCTAssertEqual(closed.query, "")
+    }
 }

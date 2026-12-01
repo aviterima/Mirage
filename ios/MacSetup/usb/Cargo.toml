@@ -1,0 +1,15 @@
+[package]
+name = "mirage-usb-setup"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+idevice = { git = "https://github.com/jkcoxson/idevice", rev = "26a28f6a46b5d85a28043c2e62febfa394c8b0a6", default-features = false, features = ["ring", "usbmuxd", "house_arrest", "installation_proxy", "remote_pairing"] }
+tokio = { version = "1", features = ["rt", "time", "macros", "sync"] }
+tracing = { version = "0.1", features = ["max_level_off", "release_max_level_off"] }
+uuid = { version = "1", features = ["v4"] }
+zeroize = "1.8"
+
+[profile.release]
+strip = true

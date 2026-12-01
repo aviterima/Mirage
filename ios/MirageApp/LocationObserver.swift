@@ -10,7 +10,29 @@ final class LocationObserver: NSObject, ObservableObject, CLLocationManagerDeleg
     @Published var sampleInterval: TimeInterval?
     var onObservation: ((LocationObservation) -> Void)?
     var onRecordingUnavailable: (() -> Void)?
+    var onOutputUnavailable: (() -> Void)?
     private var recordingReal = false
+    private var observingOutput = false
+    var canContinueOutput: Bool {
+        observingOutput && (manager.authorizationStatus == .authorizedAlways || manager.authorizationStatus == .authorizedWhenInUse)
+    }
+    func beginOutputObservation() {
+        observingOutput = true
+        configureBackgroundDelivery()
+        request()
+    }
+    func endOutputObservation() {
+        observingOutput = false
+        configureBackgroundDelivery()
+    }
+
+    private func configureBackgroundDelivery() {
+        let active = observingOutput || recordingReal
+        manager.allowsBackgroundLocationUpdates = active
+        manager.showsBackgroundLocationIndicator = active
+        manager.pausesLocationUpdatesAutomatically = !active
+        if !active { manager.stopUpdatingLocation() }
+    }
     private let manager = CLLocationManager()
 
     override init() {
@@ -27,34 +49,35 @@ final class LocationObserver: NSObject, ObservableObject, CLLocationManagerDeleg
             manager.startUpdatingLocation()
         case .denied, .restricted:
             status = "Allow location access in iPhone Settings to record or verify locations"
-            if recordingReal { endRealRecording(); onRecordingUnavailable?() }
+            handleLostPermission()
         @unknown default: status = "Location permission unavailable"
         }
     }
 
     func startRealRecording() {
         recordingReal = true
-        manager.allowsBackgroundLocationUpdates = true
-        manager.showsBackgroundLocationIndicator = true
-        manager.pausesLocationUpdatesAutomatically = false
+        configureBackgroundDelivery()
         request()
     }
 
     func endRealRecording() {
         guard recordingReal else { return }
         recordingReal = false
-        manager.allowsBackgroundLocationUpdates = false
-        manager.pausesLocationUpdatesAutomatically = true
-        manager.stopUpdatingLocation()
+        configureBackgroundDelivery()
     }
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         if manager.authorizationStatus == .authorizedWhenInUse || manager.authorizationStatus == .authorizedAlways {
             request()
-        } else if recordingReal && (manager.authorizationStatus == .denied || manager.authorizationStatus == .restricted) {
-            status = "Location permission was denied or removed; recording stopped"
-            endRealRecording(); onRecordingUnavailable?()
+        } else if manager.authorizationStatus == .denied || manager.authorizationStatus == .restricted {
+            status = "Location access was denied or removed"
+            handleLostPermission()
         }
+    }
+
+    private func handleLostPermission() {
+        if recordingReal { endRealRecording(); onRecordingUnavailable?() }
+        if observingOutput { endOutputObservation(); onOutputUnavailable?() }
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
@@ -76,8 +99,6 @@ final class LocationObserver: NSObject, ObservableObject, CLLocationManagerDeleg
 
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
         status = "Location observation unavailable. Check permission and GPS reception."
-        if (error as? CLError)?.code == .denied && recordingReal {
-            endRealRecording(); onRecordingUnavailable?()
-        }
+        if (error as? CLError)?.code == .denied { handleLostPermission() }
     }
 }

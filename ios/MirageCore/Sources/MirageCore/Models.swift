@@ -38,6 +38,7 @@ public struct RouteSegment: Equatable, Sendable, Codable {
 
 /// Android's exact-geometry archive. It intentionally does not archive live transit schedules.
 public struct ArchivedRoute: Equatable, Sendable, Codable {
+    private enum CodingKeys: String, CodingKey { case points, distance, seconds, fetched, segments }
     public var points: [Coordinate]
     public var distance: Double
     public var seconds: Double

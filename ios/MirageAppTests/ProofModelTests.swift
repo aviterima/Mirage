@@ -204,7 +204,7 @@ final class ProofModelTests: XCTestCase {
         await model.stop()
     }
 
-    func testBackgroundDuringPendingWriteInvalidatesOutputAndClearsPauseControls() async throws {
+    func testBackgroundWithoutLocationSessionSafelyClearsOutputAndPauseControls() async throws {
         let blocked = expectation(description: "Coordinate write is in flight")
         let output = FixtureDeviceOutput(block: .send, onBlocked: { blocked.fulfill() })
         let context = try makeContext(output: output)
@@ -218,8 +218,7 @@ final class ProofModelTests: XCTestCase {
         XCTAssertTrue(model.paused)
 
         let background = Task { await model.backgrounded() }
-        await waitUntil("Background marks output uncertain before the pending write finishes") { model.recoveryNeeded }
-        XCTAssertFalse(model.connected)
+        await waitUntil("Clear requested while prior send is in flight") { model.stopping }
         XCTAssertTrue(context.defaults.bool(forKey: recoveryKey))
         await output.release()
         await background.value
@@ -228,8 +227,7 @@ final class ProofModelTests: XCTestCase {
         XCTAssertFalse(model.canPause)
         XCTAssertTrue(model.recoveryNeeded)
         let events = await output.log()
-        XCTAssertEqual(events, ["connect.begin", "connect.end", "send.begin", "send.end"])
-        await model.stop()
+        XCTAssertEqual(events, ["connect.begin", "connect.end", "send.begin", "send.end", "clear.begin", "clear.end"])
     }
 
     func testSecondStartCannotReplacePlaybackAndStopDuringWriteClearsOnce() async throws {
@@ -295,6 +293,55 @@ final class ProofModelTests: XCTestCase {
         await model.stop()
         let events = await output.log()
         XCTAssertTrue(events.isEmpty, "This regression uses preview only")
+    }
+
+    func testScheduledTripSendsNothingBeforeDepartureAndCanBeCanceled() async throws {
+        let output = FixtureDeviceOutput()
+        let context = try makeContext(output: output)
+        defer { context.cleanDefaults() }
+        let model = context.model
+        let other = Coordinate(lat: 32.21, lng: -110.9)
+        let travel = ItineraryLeg(name: "Home", points: [point, other], travelSeconds: 60)
+        await model.playItinerary([travel], name: "Scheduled",
+                                  departure: Date().addingTimeInterval(3_600))
+        await waitUntil("Scheduled state visible") { model.playbackStatus.hasPrefix("Scheduled") }
+        XCTAssertFalse(model.canEditLiveItinerary)
+        XCTAssertFalse(model.canPause)
+        XCTAssertTrue(model.running)
+        XCTAssertNil(model.sent)
+        await model.stop()
+        let events = await output.log()
+        XCTAssertEqual(events, ["connect.begin", "connect.end", "clear.begin", "clear.end"])
+    }
+
+    func testLiveControlsAppendUndoSkipAndHoldDuringPreview() async throws {
+        let context = try makeContext(output: FixtureDeviceOutput())
+        defer { context.cleanDefaults() }
+        let model = context.model
+        model.mode = .preview
+        let b = Coordinate(lat: 32.3, lng: -110.9), c = Coordinate(lat: 32.4, lng: -110.9)
+        let initial = ItineraryLeg(name: "First", points: [point,b], travelSeconds: 900, stayUntilLeave: true)
+        let extensionLeg = ItineraryLeg(name: "Second", points: [b,c], travelSeconds: 900)
+        await model.playItinerary([initial], name: "Preview")
+        await waitUntil("A real planned preview position is available") { model.sent != nil }
+        let originalID = model.liveItineraryID
+        model.appendItinerary([extensionLeg])
+        XCTAssertEqual(model.endOfItinerary, c)
+        model.undoItineraryEdit()
+        XCTAssertEqual(model.endOfItinerary, b)
+        model.appendItinerary([extensionLeg])
+        model.skipTravel()
+        XCTAssertTrue(model.canLeaveStop)
+        XCTAssertEqual(model.liveCoordinate, b)
+        model.leaveStop()
+        XCTAssertTrue(model.canSkipTravel)
+        model.hold()
+        XCTAssertTrue(model.paused)
+        model.pauseOrResume()
+        XCTAssertFalse(model.paused)
+        XCTAssertEqual(model.liveItineraryID, originalID)
+        await model.stop()
+        XCTAssertNil(model.liveItineraryID)
     }
 
     private struct Context {

@@ -12,12 +12,13 @@ public struct PlannerDraft: Codable, Equatable {
     public let stops: [SavedStop]
     public let needsRealOrigin: Bool
     public let source: SavedScenario?
+    public let originUsesReal: Bool?
     public let editingStart: Bool
     public let editingIndex: Int?
 
     public init(kind: ScenarioKind, mode: TravelMode, realism: Realism, name: String, query: String,
                 departure: Date?, stops: [SavedStop], needsRealOrigin: Bool, source: SavedScenario?,
-                editingStart: Bool, editingIndex: Int?) {
+                editingStart: Bool, editingIndex: Int?, originUsesReal: Bool? = nil) {
         self.kind = kind
         self.mode = mode
         self.realism = realism
@@ -29,6 +30,7 @@ public struct PlannerDraft: Codable, Equatable {
         self.source = source
         self.editingStart = editingStart
         self.editingIndex = editingIndex
+        self.originUsesReal = originUsesReal
     }
 }
 

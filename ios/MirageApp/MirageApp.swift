@@ -12,9 +12,14 @@ struct MirageApp: App {
     var body: some Scene {
         WindowGroup {
             MirageRootView(model: model, observer: observer)
-                .task { observer.onObservation = { value in Task { await model.observe(value) } } }
+                .task {
+                    model.attachObserver(observer)
+                    observer.onObservation = { value in Task { await model.observe(value) } }
+                    model.receiveUSBSetup()
+                }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .background { Task { await model.backgrounded() } }
+                    if phase == .active { model.receiveUSBSetup() }
                 }
         }
     }
@@ -23,8 +28,11 @@ struct MirageApp: App {
 struct MirageRootView: View {
     @ObservedObject var model: ProofModel
     @ObservedObject var observer: LocationObserver
-    @State private var importingBackup = false
-    @State private var importingPairing = false
+    private enum Tab: Hashable { case map, saved, recordings, setup }
+    @State private var tab: Tab = .map
+    private enum ImportKind { case library, pairing }
+    @State private var importKind: ImportKind = .library
+    @State private var importingFile = false
     @State private var exporting = false
     @State private var exportDocument: BackupDocument?
     @State private var confirmImport = false
@@ -33,31 +41,38 @@ struct MirageRootView: View {
     @State private var mapPosition: MapCameraPosition = .automatic
 
     var body: some View {
-        TabView {
+        TabView(selection: $tab) {
             NavigationStack {
-                proof
-                    .navigationTitle("Mirage")
-                    .toolbar {
-                        ToolbarItemGroup(placement: .keyboard) {
-                            Spacer()
-                            Button("Done") { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
+                SavedStopPlannerView(model: model, observer: observer, openSetup: { tab = .setup })
+            }.tabItem { Label("Map", systemImage: "map") }.tag(Tab.map)
+            NavigationStack {
+                SavedLibraryView(model: model, observer: observer, openPlan: { item in
+                    model.plannerSelection = item
+                    tab = .map
+                }, importBackup: { importKind = .library; importingFile = true }, exportBackup: {
+                    Task {
+                        if let data = await model.exportBackup() {
+                            exportDocument = BackupDocument(data: data)
+                            exporting = true
                         }
                     }
-            }.tabItem { Label("Device proof", systemImage: "location.circle") }
-            NavigationStack { SavedStopPlannerView(model: model).navigationTitle("Plan stops") }
-                .tabItem { Label("Plan stops", systemImage: "point.topleft.down.to.point.bottomright.curvepath") }
-            NavigationStack { library.navigationTitle("Saved") }
-                .tabItem { Label("Saved", systemImage: "bookmark") }
-            NavigationStack { JourneyRecordingsView(model: model, observer: observer).navigationTitle("Recordings") }
-                .tabItem { Label("Recordings", systemImage: "record.circle") }
+                }).navigationTitle("Saved")
+            }.tabItem { Label("Saved", systemImage: "bookmark") }.tag(Tab.saved)
+            NavigationStack {
+                JourneyRecordingsView(model: model, observer: observer).navigationTitle("Recordings")
+            }.tabItem { Label("Recordings", systemImage: "record.circle") }.tag(Tab.recordings)
             NavigationStack { setup.navigationTitle("Setup") }
-                .tabItem { Label("Setup", systemImage: "gearshape") }
+                .tabItem { Label("Setup", systemImage: "gearshape") }.tag(Tab.setup)
         }
         .tint(.teal)
-        .fileImporter(isPresented: $importingBackup, allowedContentTypes: [.json]) { result in
-            switch result {
-            case .success(let url): pendingBackup = url; confirmImport = true
-            case .failure: model.status = "Backup selection canceled or unavailable"
+        .fileImporter(isPresented: $importingFile, allowedContentTypes: importKind == .library ? [.json] : [.propertyList, .data]) { result in
+            guard case .success(let url) = result else { return }
+            switch importKind {
+            case .library:
+                pendingBackup = url
+                confirmImport = true
+            case .pairing:
+                model.importPairing(from: url)
             }
         }
         .confirmationDialog("Replace the saved library with this backup?", isPresented: $confirmImport, titleVisibility: .visible) {
@@ -67,9 +82,6 @@ struct MirageRootView: View {
             }
             Button("Cancel", role: .cancel) { pendingBackup = nil }
         } message: { Text("The entire file is validated before replacing any saved places or plans. Playback will not start.") }
-        .fileImporter(isPresented: $importingPairing, allowedContentTypes: [.data, .propertyList]) { result in
-            if case .success(let url) = result { model.importPairing(from: url) }
-        }
         .fileExporter(isPresented: $exporting, document: exportDocument, contentType: .json,
                       defaultFilename: "mirage-backup") { result in
             if case .failure = result { model.status = "Backup export did not complete" }
@@ -80,9 +92,9 @@ struct MirageRootView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 VStack(alignment: .leading, spacing: 8) {
-                    Label("iPhone engineering proof", systemImage: "wrench.and.screwdriver")
+                    Label("Location output", systemImage: "wrench.and.screwdriver")
                         .font(.headline)
-                    Text("Test location output and recovery before the full iPhone planner is released.")
+                    Text("Compare sent coordinates with the location reported by this iPhone.")
                         .font(.subheadline).foregroundStyle(.secondary)
                     Text(model.mode == .preview ? "PREVIEW ONLY · does not change iPhone location" : "IPHONE OUTPUT · Remote Pairing and a local tunnel required")
                         .font(.caption.bold()).accessibilityIdentifier("output-mode-banner")
@@ -210,74 +222,62 @@ struct MirageRootView: View {
         }.accessibilityLabel("Planned route and separately observed location")
     }
 
-    private var library: some View {
-        List {
-            Section("Save a place") {
-                HStack {
-                    TextField("Place name", text: $model.savedName).accessibilityIdentifier("saved-place-name")
-                    Button { model.savedName = "" } label: { Image(systemName: "xmark.circle.fill").frame(minWidth: 44, minHeight: 44) }
-                        .accessibilityLabel("Clear place name")
-                }
-                Text("Uses the test point coordinates. Saving does not send location.").font(.caption)
-                Button("Save current test point") { Task { await model.savePoint() } }
-                    .disabled(model.libraryBusy || model.coordinate == nil || model.savedName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .accessibilityIdentifier("save-current-place")
-            }
-            Section("Places and plans") {
-                if model.saved.isEmpty { Text("No saved places or plans").foregroundStyle(.secondary) }
-                ForEach(Array(model.saved.enumerated()), id: \.offset) { _, item in
-                    Button { model.load(item) } label: {
-                        VStack(alignment: .leading) {
-                            Text(item.name)
-                            Text("\(item.kind.rawValue) · \(item.stops.count) stops").font(.caption).foregroundStyle(.secondary)
-                        }
-                    }.disabled(model.running || model.busy || model.recoveryNeeded)
-                        .accessibilityIdentifier("library-item-\(item.name)")
-                }
-            }
-            Section("Android backup interchange") {
-                Button("Import backup…") { importingBackup = true }.disabled(model.libraryBusy)
-                Button("Export backup…") {
-                    Task {
-                        if let data = await model.exportBackup() { exportDocument = BackupDocument(data: data); exporting = true }
-                    }
-                }
-                Text("Version 1 Mirage backups preserve places, routes and itinerary metadata. Device pairing and credentials are never exported.").font(.caption)
-            }
-            Section { Text(model.status).font(.callout) }
-        }.toolbar {
-            ToolbarItemGroup(placement: .keyboard) {
-                Spacer()
-                Button("Done") { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
-            }
-        }
-    }
-
     private var setup: some View {
         Form {
-            Section("Device output") {
-                LabeledContent("Transport", value: DeviceTransport.isAvailable ? "Pinned Remote Pairing bridge" : "Not included in this build")
-                Text("This proof sets latitude and longitude only. Speed, course, altitude and accuracy are not supplied by this transport.")
-                    .font(.caption)
-                Text(model.setupNotice).font(.caption)
-                TextField("Remote Pairing endpoint host", text: $model.host).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    .disabled(!model.canEditDeviceSetup).onChange(of: model.host) { _, _ in model.setupChanged() }
-                TextField("Remote Pairing service port", text: $model.port).keyboardType(.numberPad).disabled(!model.canEditDeviceSetup)
-                    .onChange(of: model.port) { _, _ in model.setupChanged() }
-                Button(model.pairingImported ? "Replace Remote Pairing file…" : "Import Remote Pairing file…") { importingPairing = true }
+            Section("Location output") {
+                Picker("Send locations to", selection: $model.mode) {
+                    ForEach(ProofModel.Mode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }.disabled(!model.canChangeSetup)
+                    .onChange(of: model.mode) { _, _ in model.outputModeChanged() }
+                if model.recoveryNeeded {
+                    Text("Reconnect and use Stop / Clear to restore the iPhone’s location.")
+                        .foregroundStyle(.orange)
+                }
+                NavigationLink("Output diagnostics") {
+                    proof.navigationTitle("Output diagnostics").navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItemGroup(placement: .keyboard) {
+                                Spacer()
+                                Button("Done") { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
+                            }
+                        }
+                }.accessibilityIdentifier("output-diagnostics")
+            }
+            Section("Pair this iPhone") {
+                LabeledContent("Pairing file", value: model.pairingImported ? "Imported" : "Needed")
+                Button("Check USB setup") { model.receiveUSBSetup(showResultIfAbsent: true) }
                     .disabled(!model.canEditDeviceSetup)
-                Text(model.pairingImported ? "Remote Pairing file is stored privately and excluded from backups." : "Select the Remote Pairing plist prepared for this phone. Classic lockdown records are unsupported. Do not paste credentials into messages.")
-                    .font(.caption)
+                Button(model.pairingImported ? "Replace Remote Pairing file…" : "Import Remote Pairing file…") { importKind = .pairing; importingFile = true }
+                    .disabled(!model.canEditDeviceSetup)
+                Text(model.status).font(.footnote)
             }
-            Section("Before the device proof") {
-                Text("Target: iPhone 16 Pro Max running iOS 26.6.1. Physical-device compatibility remains unverified.")
-                Text("Prepare Developer Mode, this iPhone's Remote Pairing file, the matching cryptex developer image and a working loopback tunnel. Use the Remote Pairing endpoint supplied by that tunnel.")
-                Text("Mirage verifies existing Remote Pairing. It does not start PIN pairing, prepare a developer image or install a VPN profile. The bridge must be included in a signed device build; a simulator preview cannot validate device output.")
-                Text("The proof pauses its driving loop when backgrounded and requires recovery. Background operation, lock-screen behavior and CarPlay still need physical-device tests.")
+            Section("Device connection") {
+                Text("Device output needs Developer Mode, this iPhone’s pairing record, an active local tunnel and available developer services.")
+                    .font(.footnote)
+                PhoneServiceDiscoveryButton(model: model)
+                DisclosureGroup("Connection settings") {
+                    TextField("Remote Pairing endpoint host", text: $model.host).textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .disabled(!model.canEditDeviceSetup).onChange(of: model.host) { _, _ in model.setupChanged() }
+                    TextField("Remote Pairing service port", text: $model.port).keyboardType(.numberPad).disabled(!model.canEditDeviceSetup)
+                        .onChange(of: model.port) { _, _ in model.setupChanged() }
+                }
+                Text(model.setupNotice).font(.caption)
+                HStack {
+                    Button(model.connected ? "Connected" : "Connect") { Task { await model.connect() } }
+                        .disabled(model.busy || model.running || model.connected)
+                    Spacer()
+                    Button("Stop / Clear") {
+                        Task {
+                            await model.stop()
+                            if model.mode == .device && model.recoveryNeeded { observer.request() }
+                        }
+                    }.disabled(!model.canStop)
+                }.buttonStyle(.bordered)
             }
-            Section("Build status") {
-                Text("iPhone 0.1 engineering candidate")
-                Text("Saved-stop geometry planning and recordings are available. Provider routes, hiking, offline dictation and full Android feature parity remain unfinished.").font(.caption)
+            TransitSettings()
+            Section("About") {
+                LabeledContent("Version", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Unknown")
+                LabeledContent("Device output", value: DeviceTransport.isAvailable ? "Included" : "Preview build")
             }
         }
     }

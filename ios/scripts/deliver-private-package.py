@@ -101,12 +101,31 @@ def transfer(opener, upload_url, download_url, payload):
     verify_bytes(opener, download_url, payload)
 
 
+def verified_mac_setup(directory, ios_receipt):
+    package = directory / "Prepare-This-iPhone.zip"
+    mac = json.loads((directory / "mac-validation.json").read_text())
+    require(mac.get("schema") == 1 and mac.get("mode") == "signed-release-testing"
+            and mac.get("mac_signature_verified") is True and mac.get("notarized_and_stapled") is True
+            and mac.get("source_commit") == ios_receipt.get("source_commit")
+            and ios_receipt.get("method") == "release-testing", "Verified Mac installer is required.")
+    require(0 < package.stat().st_size == mac.get("package_bytes") <= 128 * 1024 * 1024
+            and manifest.signing.sha256(package) == mac.get("package_sha256"),
+            "Mac installer changed after notarization verification.")
+    with zipfile.ZipFile(package) as archive:
+        name = "Prepare This iPhone.app/Contents/Resources/Mirage.ipa"
+        require(archive.namelist().count(name) == 1 and archive.getinfo(name).file_size == ios_receipt['ipa_bytes']
+                and hashlib.sha256(archive.read(name)).hexdigest() == ios_receipt['ipa_sha256'],
+                "Mac installer contains an unexpected iPhone app.")
+    return package
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check-config", action="store_true")
     parser.add_argument("--ipa", type=Path)
     parser.add_argument("--receipt", type=Path)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--mac-setup-directory", type=Path)
     args = parser.parse_args()
     upload_url, download_url = private_urls()
     if args.check_config:
@@ -120,10 +139,13 @@ def main():
             "IPA changed after signing verification.")
     opener = urllib.request.build_opener(NoRedirect())
     with tempfile.TemporaryDirectory(prefix="mirage-delivery-") as temporary:
-        package = Path(temporary) / "Mirage-private-maintainer-package.zip"
-        with zipfile.ZipFile(package, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-            archive.write(args.ipa, "Mirage.ipa")
-            archive.write(args.receipt, "signing-validation.json")
+        if args.mac_setup_directory:
+            package = verified_mac_setup(args.mac_setup_directory, receipt)
+        else:
+            package = Path(temporary) / "Mirage-private-maintainer-package.zip"
+            with zipfile.ZipFile(package, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+                archive.write(args.ipa, "Mirage.ipa")
+                archive.write(args.receipt, "signing-validation.json")
         # This small native app is bounded; fail rather than buffer an unexpectedly large build.
         require(package.stat().st_size <= 128 * 1024 * 1024, "Private package exceeds the transfer size limit.")
         payload = package.read_bytes()
@@ -133,9 +155,10 @@ def main():
                   "download_bytes_verified": True, "stripped_query_access_denied": True,
                   "nonsecret_probe_verified_before_upload": True,
                   "access": "Bearer signed URL; recipient identity and URL lifetime require separate operator verification.",
+                  "mac_setup_included": bool(args.mac_setup_directory),
                   "recipient_install_link_created": False, "ready_for_recipient": False}
         args.output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
-    print("Private maintainer transfer verified. Recipient installation link has not been created.")
+    print("Private package transfer verified. Hardware acceptance is pending.")
 
 
 if __name__ == "__main__":

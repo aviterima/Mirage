@@ -5,6 +5,10 @@ on:
     paths:
       - ".github/workflows/ios-signed.yml"
       - "ios/scripts/archive-signed-app.sh"
+      - "ios/MacSetup/**"
+      - "ios/scripts/package-mac-setup.sh"
+      - "ios/scripts/ci-sign-mac-setup.sh"
+      - "ios/scripts/prepare-developer-image.sh"
       - "ios/scripts/verify-signed-app.py"
       - "ios/scripts/create-install-manifest.py"
       - "ios/scripts/deliver-private-package.py"
@@ -22,13 +26,18 @@ on:
           - release-testing
           - app-store-connect
 
+      mac_setup:
+        description: "For release-testing only, enclose the registered IPA in a notarized one-button Mac installer and deliver that ZIP privately."
+        type: boolean
+        default: false
+
 permissions:
   contents: read
 
 jobs:
   release-archive:
     runs-on: macos-15
-    timeout-minutes: 55
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - name: Determine mode without secrets
@@ -46,6 +55,9 @@ jobs:
           echo "MIRAGE_DISTRIBUTION_MODE=$MODE" >> "$GITHUB_ENV"
           mkdir -p ios/build
           xcodebuild -version > ios/build/distribution-toolchain.txt
+      - name: Validate Mac installer selection
+        if: ${{ inputs.mac_setup }}
+        run: '[[ "$MIRAGE_DISTRIBUTION_MODE" == release-testing ]] || { echo "The Mac installer requires release-testing signing." >&2; exit 1; }'
       - name: Check signed delivery prerequisites
         if: env.MIRAGE_DISTRIBUTION_MODE != 'dry-run'
         env:
@@ -90,6 +102,9 @@ jobs:
         run: |
           rustup target add --toolchain 1.90.0 aarch64-apple-ios
           bash ios/scripts/build-device-bridge.sh aarch64-apple-ios
+      - name: Build and check graphical Mac setup
+        if: env.MIRAGE_DISTRIBUTION_MODE == 'dry-run'
+        run: bash ios/scripts/package-mac-setup.sh --dry-run
       - name: Validate unsigned Release archive
         if: env.MIRAGE_DISTRIBUTION_MODE == 'dry-run'
         run: bash ios/scripts/archive-signed-app.sh --dry-run
@@ -102,16 +117,30 @@ jobs:
           MIRAGE_IOS_TEAM_ID: ${{ secrets.MIRAGE_IOS_TEAM_ID }}
           MIRAGE_IOS_RECIPIENT_UDID: ${{ secrets.MIRAGE_IOS_RECIPIENT_UDID }}
         run: bash ios/scripts/archive-signed-app.sh --method "$MIRAGE_DISTRIBUTION_MODE"
+      - name: Sign and notarize the private Mac installer
+        if: ${{ inputs.mac_setup && env.MIRAGE_DISTRIBUTION_MODE == 'release-testing' }}
+        env:
+          MIRAGE_MAC_P12_BASE64: ${{ secrets.MIRAGE_MAC_P12_BASE64 }}
+          MIRAGE_MAC_P12_PASSWORD: ${{ secrets.MIRAGE_MAC_P12_PASSWORD }}
+          MIRAGE_MAC_DEVELOPER_ID: ${{ secrets.MIRAGE_MAC_DEVELOPER_ID }}
+          MIRAGE_NOTARY_P8_BASE64: ${{ secrets.MIRAGE_NOTARY_P8_BASE64 }}
+          MIRAGE_NOTARY_KEY_ID: ${{ secrets.MIRAGE_NOTARY_KEY_ID }}
+          MIRAGE_NOTARY_ISSUER_ID: ${{ secrets.MIRAGE_NOTARY_ISSUER_ID }}
+        run: bash ios/scripts/ci-sign-mac-setup.sh
       - name: Transfer signed package only to configured private storage
         if: env.MIRAGE_DISTRIBUTION_MODE != 'dry-run'
         env:
           MIRAGE_IOS_PRIVATE_UPLOAD_URL: ${{ secrets.MIRAGE_IOS_PRIVATE_UPLOAD_URL }}
           MIRAGE_IOS_PRIVATE_DOWNLOAD_URL: ${{ secrets.MIRAGE_IOS_PRIVATE_DOWNLOAD_URL }}
-        run: >-
-          python3 ios/scripts/deliver-private-package.py
-          --ipa ios/build/Distribution/Export/Mirage.ipa
-          --receipt ios/build/Distribution/signing-validation.json
-          --output ios/build/Distribution/private-delivery-validation.json
+          INCLUDE_MAC_SETUP: ${{ inputs.mac_setup }}
+        run: |
+          EXTRA=()
+          if [[ "$INCLUDE_MAC_SETUP" == true ]]; then
+            EXTRA+=(--mac-setup-directory ios/build/MacSetup)
+          fi
+          python3 ios/scripts/deliver-private-package.py --ipa ios/build/Distribution/Export/Mirage.ipa \
+            --receipt ios/build/Distribution/signing-validation.json \
+            --output ios/build/Distribution/private-delivery-validation.json "${EXTRA[@]}"
       - name: Upload privacy-safe verification only
         if: always()
         uses: actions/upload-artifact@v4
@@ -121,6 +150,7 @@ jobs:
             ios/build/distribution-toolchain.txt
             ios/build/Distribution/dry-run-validation.json
             ios/build/Distribution/dry-run-archive.log
+            ios/build/MacSetup/mac-validation.json
             ios/build/Distribution/signing-validation.json
             ios/build/Distribution/private-delivery-validation.json
           if-no-files-found: warn

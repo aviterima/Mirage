@@ -12,7 +12,7 @@ final class ProofModel: ObservableObject {
     @Published var host = "10.7.0.1"
     @Published var port = "49152"
     @Published var setupNotice = "Use the Remote Pairing endpoint provided by your loopback tunnel. The service default is 49152."
-    @Published var status = "Connect to begin the device proof"
+    @Published var status = "Connect to start iPhone output"
     @Published var busy = false
     @Published var stopping = false
     @Published var connected = false
@@ -35,11 +35,45 @@ final class ProofModel: ObservableObject {
     private var recordingObservation: AnyCancellable?
     private var recordedPlayback: RecordedJourney?
     private var recordedElapsed = 0.0
-    private var recordedLastTime = 0.0
+    private var recordedLastTime: Double?
     private var recordedHold = false
     private var session: LocationOutputSession?
     private var lastSnapshotRevision: UInt64 = 0
-    private var playback: RoutePlayback?
+    @Published var plannerSelection: SavedScenario?
+    @Published private(set) var canUndoItineraryEdit = false
+    @Published private(set) var canLeaveStop = false
+    @Published private(set) var liveScale = 1.0
+    private var itinerary: ItineraryPlayback?
+    private var departure: Date?
+    private weak var observer: LocationObserver?
+    private var outputID: UUID?
+    @Published private(set) var recoverableTripName: String?
+    @Published private(set) var signalQuality: PlaybackSignal = .good
+    @Published private(set) var signalGapActive = false
+    private var signalReturnsAt: Double?
+    private var checkpointRevision: UUID?
+    private var lastCheckpointTime: Double = 0
+    private let tripStore: TripRecoveryStore?
+    var isPlayingItinerary: Bool { running && itinerary != nil }
+    var endOfItinerary: Coordinate? { itinerary?.legs.last?.endPoint }
+    var liveItineraryID: UUID? { isPlayingItinerary ? outputID : nil }
+    var canEditLiveItinerary: Bool { isPlayingItinerary && departure == nil && !stopping && !busy }
+    var canSkipTravel: Bool { canEditLiveItinerary && itinerary?.phase == .traveling }
+    var activeItineraryLegs: [ItineraryLeg] { itinerary?.legs ?? [] }
+    var liveCoordinate: Coordinate? { itinerary?.coordinate ?? sent }
+
+    func attachObserver(_ observer: LocationObserver) {
+        self.observer = observer
+        observer.onOutputUnavailable = { [weak self] in
+            guard let self, running, !isConfiguredPreview, let id = outputID else { return }
+            Task {
+                guard self.outputID == id, !self.stopping else { return }
+                await self.stop(preservingTrip: true)
+                self.playbackStatus = "Interrupted · location access was removed"
+            }
+        }
+    }
+
     private var loop: Task<Void, Never>?
     private var store: ScenarioStore?
     private var libraryRevision: UInt64 = 0
@@ -52,10 +86,16 @@ final class ProofModel: ObservableObject {
     init(defaults: UserDefaults = .standard,
          deviceOutputFactory: (() throws -> any LocationOutput)? = nil,
          scenarioStore: ScenarioStore? = nil,
+         tripRecoveryStore: TripRecoveryStore? = nil,
          recordingsModel: JourneyRecordingsModel? = nil,
          observationClock: @escaping @Sendable () -> Date = { Date() }) {
         self.defaults = defaults
         self.deviceOutputFactory = deviceOutputFactory
+        if let tripRecoveryStore { tripStore = tripRecoveryStore }
+        else if deviceOutputFactory == nil, let directory = try? PrivateFiles.directory() {
+            tripStore = TripRecoveryStore(directory: directory.appendingPathComponent("trip-recovery"))
+        } else { tripStore = nil }
+        recoverableTripName = tripStore?.pendingName
         self.observationClock = observationClock
         self.recordings = recordingsModel ?? JourneyRecordingsModel()
         recoveryNeeded = defaults.bool(forKey: Self.recoveryKey)
@@ -86,7 +126,8 @@ final class ProofModel: ObservableObject {
         let point = Coordinate(lat: lat, lng: lng)
         return point.isValid ? point : nil
     }
-    var canRun: Bool { connected && !busy && !stopping && !running && coordinate != nil && !recoveryNeeded && !recordings.realActive }
+    private var canStartOutput: Bool { connected && !busy && !stopping && !running && !recoveryNeeded && !recordings.realActive }
+    var canRun: Bool { canStartOutput && coordinate != nil }
     var canReplayRecording: Bool { connected && !busy && !stopping && !running && !recoveryNeeded && !recordings.recording }
     var canStartRealRecording: Bool { !connected && !busy && !stopping && !running && !recoveryNeeded && !recordings.recording }
     var canChangeSetup: Bool { !busy && !stopping && !connected && !running && !recoveryNeeded && !recordings.recording }
@@ -204,168 +245,316 @@ final class ProofModel: ObservableObject {
         guard canReplayRecording, !journey.samples.isEmpty else {
             status = "No recorded locations are ready to replay"; return
         }
-        recordedPlayback = journey; playback = nil
-        recordedElapsed = 0; recordedLastTime = ProcessInfo.processInfo.systemUptime; recordedHold = false
-        route = [] // Do not connect missing sections with a misleading map line.
+        recordedPlayback = journey
+        recordedElapsed = 0; recordedLastTime = nil; recordedHold = false
+        route = [] // Recording gaps must remain disconnected on the map.
         routeName = journey.summary.name; hasLoadedGeometry = false
-        running = true; paused = false; canPause = true
+        startOutputLoop(recordingSpeed: speed)
+    }
+
+    private func beginPlayback(points: [Coordinate], seconds: Double) {
+        startTrip([ItineraryLeg(name: routeName, points: points, travelSeconds: seconds)], name: routeName)
+    }
+
+    func playItinerary(_ legs: [ItineraryLeg], name: String, departure: Date? = nil) async {
+        if !connected { await connect() }
+        startTrip(legs, name: name, departure: departure, updateGeometry: true)
+    }
+
+    private func startTrip(_ legs: [ItineraryLeg], name: String, departure: Date? = nil, updateGeometry: Bool = false) {
+        guard canStartOutput else { return }
+        do {
+            let trip = try ItineraryPlayback(legs: legs, at: ProcessInfo.processInfo.systemUptime)
+            itinerary = trip
+            self.departure = departure.flatMap { $0 > Date() ? $0 : nil }
+            if updateGeometry {
+                route = trip.displayPoints; routeName = name; hasLoadedGeometry = true
+                checkpointPlan()
+            }
+            recordings.markGap("New output sequence")
+            startOutputLoop()
+        } catch { status = "This route cannot be played: invalid geometry or timing." }
+    }
+
+    private func startOutputLoop(recordingSpeed: Double = 1) {
+        guard let session else { return }
+        let id = UUID()
+        outputID = id
+        running = true; paused = false; canPause = departure == nil
+        if !isConfiguredPreview { observer?.beginOutputObservation() }
         loop = Task { [weak self] in
-            var firstFrame = true
+            var lastWrite: TimeInterval?
             while !Task.isCancelled {
-                guard let self, let session = self.session, let journey = self.recordedPlayback else { return }
+                guard let self, self.outputID == id else { return }
+                let now = ProcessInfo.processInfo.systemUptime
                 do {
-                    let now = ProcessInfo.processInfo.systemUptime
-                    if !firstFrame && !self.paused && !self.recordedHold {
-                        self.recordedElapsed = min(journey.replayDuration,
-                            self.recordedElapsed + max(0, now - self.recordedLastTime) * speed)
+                    if let lastWrite, now - lastWrite > 10 {
+                        // An expired execution window cannot be represented as a continuously traveled route.
+                        throw PlaybackError.invalidTime
                     }
-                    firstFrame = false
-                    self.recordedLastTime = now
-                    let frame = try journey.frame(at: self.recordedElapsed)
-                    self.playbackProgress = journey.replayDuration > 0 ? self.recordedElapsed / journey.replayDuration : 1
-                    self.canPause = !self.recordedHold && self.recordedElapsed < journey.replayDuration
-                    self.playbackStatus = self.paused ? "Recording replay paused" : self.recordedHold ? "Holding recorded location" :
-                        self.recordedElapsed >= journey.replayDuration ? "Replay complete · holding final location" :
-                        frame.isGap ? "Recording gap · holding last location" : "Replaying \(journey.summary.name)"
-                    self.persistPossibleWrite()
-                    let snapshot = await session.send(frame.coordinate)
-                    self.update(snapshot, from: session)
-                    if !Task.isCancelled && snapshot.state == .active, let sent = snapshot.sentCoordinate {
+                    lastWrite = now
+                    if let wait = self.departure, wait > Date() {
+                        self.playbackStatus = "Scheduled for " + wait.formatted(date: .abbreviated, time: .shortened)
+                    } else {
+                        if self.departure != nil {
+                            if let trip = self.itinerary {
+                                self.itinerary = try ItineraryPlayback(legs: trip.legs, at: now)
+                                try self.itinerary?.setScale(self.liveScale, at: now)
+                            }
+                            self.departure = nil
+                            if self.checkpointRevision != nil { self.checkpointPlan() }
+                        }
+                        let planned = try self.nextPoint(at: now, recordingSpeed: recordingSpeed)
+                        if let until = self.signalReturnsAt {
+                            if until > now {
+                                self.playbackStatus = "Signal paused · resuming in " + String(Int(ceil(until-now))) + " s"
+                                try await Task.sleep(nanoseconds: 200_000_000)
+                                continue
+                            }
+                            self.signalReturnsAt = nil; self.signalGapActive = false
+                        }
+                        let point = self.itinerary == nil ? planned : self.signalQuality.jittered(planned, at: now)
+                        self.persistPossibleWrite()
+                        let snapshot = await session.send(point)
+                        guard !Task.isCancelled, self.outputID == id else { return }
+                        self.update(snapshot, from: session)
+                        guard snapshot.state == .active, let sent = snapshot.sentCoordinate else {
+                            await self.endFailedOutput(session, reason: snapshot.message); return
+                        }
                         self.recordings.captureOutput(sent, mode: snapshot.capabilities.mode)
-                    }
-                    if snapshot.state == .recoveryNeeded {
-                        self.recordings.markGap("Output requires recovery")
-                        self.running = false; self.paused = false; self.canPause = false
-                        self.recordedPlayback = nil; self.playbackStatus = "Interrupted; recovery required"
-                        return
+                        if now - self.lastCheckpointTime > 2 { self.checkpointCursor(at: now) }
                     }
                     try await Task.sleep(nanoseconds: 200_000_000)
                 } catch {
-                    if !Task.isCancelled { self.status = "Recording replay interrupted; use Stop to clear output" }
+                    if !Task.isCancelled && self.outputID == id {
+                        await self.endFailedOutput(session, reason: "Playback timing interrupted")
+                    }
                     return
                 }
             }
         }
     }
 
-    private func beginPlayback(points: [Coordinate], seconds: Double) {
-        guard canRun else { return }
-        do {
-            var candidate = try RoutePlayback(points: points, duration: seconds)
-            try candidate.start(at: ProcessInfo.processInfo.systemUptime)
-            playback = candidate
-            recordedPlayback = nil
-            recordings.markGap("New output sequence")
-            updatePlaybackStatus()
-            running = true
-            paused = false
-            canPause = true
-            loop = Task { [weak self] in
-                while !Task.isCancelled {
-                    guard let self, let session = self.session, self.playback != nil else { return }
-                    do {
-                        try self.playback?.advance(to: ProcessInfo.processInfo.systemUptime)
-                        self.updatePlaybackStatus()
-                        let pauseAvailable = self.playback?.state == .playing || self.playback?.state == .dwelling || self.playback?.state == .paused
-                        if self.canPause != pauseAvailable { self.canPause = pauseAvailable }
-                        if let point = self.playback?.snapshot.coordinate {
-                            self.persistPossibleWrite()
-                            let snapshot = await session.send(point)
-                            self.update(snapshot, from: session)
-                            if !Task.isCancelled && snapshot.state == .active, let sent = snapshot.sentCoordinate {
-                                self.recordings.captureOutput(sent, mode: snapshot.capabilities.mode)
-                            }
-                            if snapshot.state == .recoveryNeeded {
-                                self.recordings.markGap("Output requires recovery")
-                                self.running = false
-                                self.paused = false
-                                self.canPause = false
-                                self.playbackStatus = "Interrupted; recovery required"
-                                self.playback = nil
-                                return
-                            }
-                        }
-                        try await Task.sleep(nanoseconds: 200_000_000)
-                    } catch {
-                        if !Task.isCancelled {
-                            self.recordings.markGap("Output playback interrupted")
-                            self.status = "Playback interrupted; use Stop to clear output"
-                        }
-                        return
-                    }
-                }
+    private func nextPoint(at now: Double, recordingSpeed: Double) throws -> Coordinate {
+        if let journey = recordedPlayback {
+            if let recordedLastTime, !paused && !recordedHold {
+                recordedElapsed = min(journey.replayDuration, recordedElapsed + max(0, now - recordedLastTime) * recordingSpeed)
             }
-        } catch { status = "This route cannot be played: invalid geometry or timing" }
+            recordedLastTime = now
+            let frame = try journey.frame(at: recordedElapsed)
+            playbackProgress = journey.replayDuration > 0 ? recordedElapsed / journey.replayDuration : 1
+            canPause = !recordedHold && recordedElapsed < journey.replayDuration
+            playbackStatus = paused ? "Recording replay paused" : recordedHold ? "Holding recorded location" :
+                recordedElapsed >= journey.replayDuration ? "Replay complete · holding final location" :
+                frame.isGap ? "Recording gap · holding last location" : "Replaying " + journey.summary.name
+            return frame.coordinate
+        }
+        guard itinerary != nil else { throw PlaybackError.invalidTransition }
+        try itinerary?.advance(to: now)
+        updateItineraryStatus()
+        guard let point = itinerary?.coordinate else { throw PlaybackError.invalidRoute }
+        return point
+    }
+
+    private func endFailedOutput(_ source: LocationOutputSession, reason: String) async {
+        // Called from inside the loop. Never await the loop from itself.
+        guard !stopping else { return }
+        stopping = true
+        defer { stopping = false }
+        recordings.markGap(reason)
+        checkpointCursor(at: ProcessInfo.processInfo.systemUptime)
+        resetPlayer()
+        update(await source.stop(), from: source)
+        playbackStatus = "Interrupted · " + reason
+        connected = false
+        finishOutputObservation()
+    }
+
+    private func resetPlayer() {
+        checkpointRevision = nil
+        signalReturnsAt = nil; signalGapActive = false; signalQuality = .good
+        outputID = nil; itinerary = nil; recordedPlayback = nil; departure = nil; loop = nil
+        running = false; paused = false; canPause = false
+        canUndoItineraryEdit = false; canLeaveStop = false; liveScale = 1
+    }
+
+    private func finishOutputObservation() {
+        guard !isConfiguredPreview else { return }
+        observer?.endOutputObservation()
+        if recoveryNeeded { observer?.request() }
+    }
+
+    private func updateItineraryStatus() {
+        guard let trip = itinerary else { return }
+        let name = trip.legs[trip.index].name
+        let isPaused = trip.paused || trip.held
+        if paused != isPaused { paused = isPaused }
+        let pauseAllowed = departure == nil && (trip.phase != .arrived || isPaused)
+        if canPause != pauseAllowed { canPause = pauseAllowed }
+        let leaveAllowed = departure == nil && trip.phase == .staying
+        if canLeaveStop != leaveAllowed { canLeaveStop = leaveAllowed }
+        if canUndoItineraryEdit != trip.canUndo { canUndoItineraryEdit = trip.canUndo }
+        if liveScale != trip.scale { liveScale = trip.scale }
+        let progress = (Double(trip.index) + trip.legProgress) / Double(trip.legs.count)
+        if playbackProgress != progress { playbackProgress = progress }
+        let label: String
+        if trip.held { label = "Holding current point" }
+        else if trip.paused { label = "Paused" }
+        else if trip.arrivalPinTooFar { label = "At route endpoint · arrival pin over 150 m from access point" }
+        else {
+            switch trip.phase {
+            case .traveling:
+                if let sample = trip.travelSample {
+                    var detail = sample.label + " · " + String(Int((sample.speedMetersPerSecond * 2.23694).rounded())) + " mph"
+                    if trip.legs[trip.index].mode == .fly { detail += " · " + String(Int((sample.altitudeMeters * 3.28084).rounded())) + " ft" }
+                    label = detail
+                } else { label = trip.walkingToDoor ? "Walking through the entrance · " + name : "Traveling to " + name }
+            case .staying:
+                label = trip.legs[trip.index].stayUntilLeave ? "Staying at " + name : "At " + name + " · " + String(Int(ceil(trip.remainingStay / 60))) + " min left"
+            case .arrived: label = "Arrived at " + name
+            }
+        }
+        if playbackStatus != label { playbackStatus = label }
+    }
+
+    private func editTrip(changesPlan: Bool = false, _ action: (inout ItineraryPlayback, Double) throws -> Void) {
+        guard var trip = itinerary, running, !stopping, !busy, departure == nil else { return }
+        do {
+            try action(&trip, ProcessInfo.processInfo.systemUptime)
+            itinerary = trip
+            if checkpointRevision != nil {
+                if changesPlan { checkpointPlan() } else { checkpointCursor(at: ProcessInfo.processInfo.systemUptime) }
+            }
+            updateItineraryStatus()
+        } catch {
+            status = "Trip change could not be applied. Pause and route from the current location to replace a destination."
+        }
     }
 
     func pauseOrResume() {
-        guard running, canPause, !busy, !stopping else { return }
+        guard running, canPause, !stopping else { return }
         if recordedPlayback != nil {
             paused.toggle(); recordedLastTime = ProcessInfo.processInfo.systemUptime
-            playbackStatus = paused ? "Recording replay paused" : "Replaying recording"
-            return
-        }
-        do {
-            if paused { try playback?.resume(at: ProcessInfo.processInfo.systemUptime) }
-            else { try playback?.pause(at: ProcessInfo.processInfo.systemUptime) }
-            paused = playback?.state == .paused
-            canPause = playback?.state == .playing || playback?.state == .dwelling || playback?.state == .paused
-            updatePlaybackStatus()
-        } catch { status = "Playback timing changed; Stop and reconnect" }
+        } else { editTrip { try $0.togglePause(at: $1) } }
     }
 
     func hold() {
         guard running, !busy, !stopping else { return }
-        if recordedPlayback != nil {
-            recordedHold = true; paused = false; canPause = false; playbackStatus = "Holding recorded location"
-            return
-        }
-        do { try playback?.hold(at: ProcessInfo.processInfo.systemUptime); paused = false; canPause = false; updatePlaybackStatus() }
-        catch { status = "Unable to hold this route; use Stop" }
+        if recordedPlayback != nil { recordedHold = true; paused = false; canPause = false }
+        else { editTrip { try $0.hold(at: $1) } }
     }
 
-    func stop() async {
+    func appendItinerary(_ legs: [ItineraryLeg]) {
+        editTrip(changesPlan: true) { try $0.append(legs, at: $1) }
+        if let trip = itinerary { route = trip.displayPoints }
+    }
+
+    func replaceItinerary(_ legs: [ItineraryLeg]) {
+        editTrip(changesPlan: true) { try $0.replace(legs, at: $1) }
+        if let trip = itinerary { route = trip.displayPoints }
+    }
+
+    func undoItineraryEdit() {
+        editTrip(changesPlan: true) { try $0.undoEdit(at: $1) }
+        if let trip = itinerary { route = trip.displayPoints }
+    }
+
+    func skipTravel() { editTrip { try $0.skipTravel(at: $1) } }
+    func leaveStop() { editTrip { try $0.leave(at: $1) } }
+    func setTimeScale(_ scale: Double) { editTrip { try $0.setScale(scale, at: $1) } }
+    func adjustStay(by seconds: Double) { editTrip(changesPlan: true) { try $0.adjustStay(by: seconds, at: $1) } }
+
+    func setSignalQuality(_ value: PlaybackSignal) {
+        guard canEditLiveItinerary else { return }
+        signalQuality = value
+    }
+    func dropSignal(for seconds: Double) {
+        guard canEditLiveItinerary, seconds.isFinite, (1...600).contains(seconds) else { return }
+        if !signalGapActive { recordings.markGap("Signal dropout") }
+        signalReturnsAt = ProcessInfo.processInfo.systemUptime + seconds
+        signalGapActive = true
+    }
+
+    private func checkpointPlan() {
+        guard let itinerary, let tripStore else { return }
+        let revision = UUID()
+        checkpointRevision = revision
+        tripStore.save(.init(revision: revision, name: routeName, usesDevice: !isConfiguredPreview,
+                             legs: itinerary.legs, departure: departure), cursor: itinerary.cursor)
+        lastCheckpointTime = ProcessInfo.processInfo.systemUptime
+        recoverableTripName = routeName
+    }
+
+    private func checkpointCursor(at now: Double) {
+        guard let checkpointRevision, let cursor = itinerary?.cursor else { return }
+        tripStore?.saveCursor(revision: checkpointRevision, name: routeName, cursor)
+        lastCheckpointTime = now
+    }
+
+    func discardInterruptedTrip() {
+        guard !running, !busy else { return }
+        checkpointRevision = nil; recoverableTripName = nil
+        tripStore?.clear()
+    }
+
+    func resumeInterruptedTrip() async {
+        guard let tripStore, recoverableTripName != nil, !running, !busy, !stopping, !recoveryNeeded,
+              !recordings.realActive else { return }
+        busy = true
+        do {
+            let (plan, cursor) = try await tripStore.read()
+            let now = ProcessInfo.processInfo.systemUptime
+            let trip = try ItineraryPlayback(legs: plan.legs, restoring: cursor, at: now)
+            busy = false
+            let wanted: Mode = plan.usesDevice ? .device : .preview
+            if mode != wanted {
+                if connected { await resetConnection() }
+                guard !recoveryNeeded else { return }
+                mode = wanted
+                outputModeChanged()
+            }
+            if !connected { await connect() }
+            guard canStartOutput else { return }
+            itinerary = try ItineraryPlayback(legs: trip.legs, restoring: trip.cursor, at: ProcessInfo.processInfo.systemUptime)
+            departure = plan.departure
+            routeName = plan.name; route = trip.displayPoints; hasLoadedGeometry = true
+            checkpointRevision = plan.revision
+            recordings.markGap("Resumed interrupted trip")
+            startOutputLoop()
+        } catch {
+            busy = false
+            status = "The interrupted trip could not be restored. You can discard it and use the saved planner draft."
+        }
+    }
+
+    func stop(preservingTrip: Bool = false) async {
         guard !stopping else { return }
         stopping = true
         recordings.markGap("Output stopped")
         defer { stopping = false }
+        if checkpointRevision != nil {
+            if preservingTrip { checkpointCursor(at: ProcessInfo.processInfo.systemUptime) }
+            else { tripStore?.clear(); recoverableTripName = nil }
+        }
         let stoppingSession = session
         let clearing = Task { await stoppingSession?.stop() }
+        outputID = nil
         loop?.cancel()
         await loop?.value
-        loop = nil
-        playback?.stop()
-        playback = nil
-        recordedPlayback = nil
-        running = false
-        paused = false
-        canPause = false
+        resetPlayer()
         playbackStatus = "Stopped"
         if let snapshot = await clearing.value, let stoppingSession { update(snapshot, from: stoppingSession) }
         else { status = recoveryNeeded ? "Connect to clear the previous device output" : "Stopped" }
         connected = false
+        finishOutputObservation()
     }
 
     func backgrounded() async {
-        recordings.markGap("Output interrupted in background")
-        // A retained sent coordinate is history, not an outstanding device effect.
-        // Once Stop and fresh real-location evidence finish recovery, backgrounding
-        // must preserve the stopped state instead of announcing a new interruption.
-        guard running || connected || busy || recoveryNeeded else { return }
-        if isConfiguredPreview { await stop(); return }
-        if let session {
-            update(await session.markInterrupted("App entered the background; device output is unverified. Return and Stop to recover."), from: session)
-        }
-        loop?.cancel()
-        await loop?.value
-        loop = nil
-        running = false
-        paused = false
-        canPause = false
-        playbackStatus = "Interrupted; recovery required"
-        playback = nil
-        recordedPlayback = nil
-        connected = false
+        // Only the user's active location session may request background delivery.
+        // Interruption detection in the sender records an execution gap and clears output.
+        guard running, !isConfiguredPreview, !stopping, observer?.canContinueOutput != true else { return }
+        await stop(preservingTrip: true)
+        playbackStatus = "Interrupted · background location access unavailable"
     }
 
     func observe(_ observation: LocationObservation) async {
@@ -396,38 +585,42 @@ final class ProofModel: ObservableObject {
         if !isConfiguredPreview, !defaults.bool(forKey: Self.recoveryKey) { defaults.set(true, forKey: Self.recoveryKey) }
     }
 
-    private func updatePlaybackStatus() {
-        guard let playback else { return }
-        if playbackProgress != playback.snapshot.progress { playbackProgress = playback.snapshot.progress }
-        let nextStatus: String
-        switch playback.state {
-        case .ready: nextStatus = "Ready"
-        case .playing: nextStatus = "Playing"
-        case .paused: nextStatus = "Paused"
-        case .dwelling: nextStatus = "Staying at destination"
-        case .arrived: nextStatus = "Arrived · holding endpoint"
-        case .holding: nextStatus = "Holding current point"
-        case .stopped: nextStatus = "Stopped"
-        }
-        if playbackStatus != nextStatus { playbackStatus = nextStatus }
-    }
-
     func use(_ point: Coordinate) {
         guard !running, !busy else { return }
         latitude = String(format: "%.7f", point.lat)
         longitude = String(format: "%.7f", point.lng)
     }
 
-    func savePoint() async {
-        guard !libraryBusy, let point = coordinate, !savedName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              savedName.count <= 160, let store else { status = "Enter a name and valid coordinates before saving"; return }
+    @discardableResult
+    func reviseSaved(at index: Int, expected: SavedScenario, replacement: SavedScenario?) async -> Bool {
+        guard !libraryBusy, let store else { status = "Saved library is busy or unavailable"; return false }
         libraryBusy = true
         libraryRevision &+= 1
         defer { libraryBusy = false }
+        do {
+            saved = try await store.revise(at: index, expected: expected, replacement: replacement)
+            status = replacement == nil ? "Item deleted" : "Saved changes"
+            return true
+        } catch {
+            status = error.localizedDescription
+            return false
+        }
+    }
+
+    @discardableResult func saveScenario(_ item: SavedScenario) async -> Bool {
+        guard !libraryBusy, let store else { status = "Local storage is busy or unavailable"; return false }
+        libraryBusy = true; libraryRevision &+= 1
+        defer { libraryBusy = false }
+        do { saved = try await store.append(item); status = "Saved " + item.name; return true }
+        catch { status = "Could not save " + item.name; return false }
+    }
+
+    func savePoint() async {
+        guard let point = coordinate, !savedName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              savedName.count <= 160 else { status = "Enter a name and valid coordinates before saving"; return }
         let item = SavedScenario(id: UUID().uuidString, name: savedName, kind: .place,
             createdAt: Int64(Date().timeIntervalSince1970 * 1000), dest: point, destName: savedName)
-        do { saved = try await store.append(item); status = "Place saved; playback has not started" }
-        catch { status = "Could not save the place; the previous library is unchanged" }
+        if await saveScenario(item) { status = "Place saved; playback has not started" }
     }
 
     func load(_ item: SavedScenario) {
@@ -439,8 +632,8 @@ final class ProofModel: ObservableObject {
             hasLoadedGeometry = true
             use(archived.points[0]); route = archived.points; routeName = item.name
             duration = String(Int(min(3600, max(1, archived.seconds))))
-            status = "Saved geometry loaded for proof playback. Scheduling and realism are not applied in this proof."
-        } else { status = "This plan is preserved in the library. It needs the full planner before playback; no straight-line route was substituted." }
+            status = "Route loaded in output diagnostics. Open it under Saved to run its planner settings."
+        } else { status = "Open this item in Saved to prepare its route in the planner." }
     }
 
     func importBackup(from url: URL) async {
