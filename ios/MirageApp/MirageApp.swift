@@ -47,8 +47,8 @@ struct MirageRootView: View {
                 SavedStopPlannerView(model: model, observer: observer, openSetup: { tab = .setup })
             }.tabItem { Label("Map", systemImage: "map") }.tag(Tab.map)
             NavigationStack {
-                SavedLibraryView(model: model, observer: observer, openPlan: { item in
-                    model.plannerSelection = item
+                SavedLibraryView(model: model, observer: observer, openPlan: { selection in
+                    model.plannerSelection = selection
                     tab = .map
                 }, importBackup: { importKind = .library; importingFile = true }, exportBackup: {
                     Task {
@@ -125,7 +125,6 @@ struct MirageRootView: View {
                         .accessibilityIdentifier("connect-output")
                     Button("Stop / Clear") { Task {
                         await model.stop()
-                        if model.mode == .device && model.recoveryNeeded { observer.request() }
                     } }
                         .buttonStyle(.bordered).disabled(!model.canStop)
                         .accessibilityIdentifier("stop-output")
@@ -143,6 +142,10 @@ struct MirageRootView: View {
                     Button("Set test point") { Task { await model.setPoint() } }
                         .buttonStyle(.borderedProminent).disabled(!model.canRun || model.running)
                         .accessibilityIdentifier("set-test-point")
+                    if let hint = testPointHint {
+                        Text(hint).font(.footnote).foregroundStyle(.secondary)
+                            .accessibilityIdentifier("test-point-next-step")
+                    }
                 }
 
                 VStack(alignment: .leading, spacing: 12) {
@@ -172,7 +175,7 @@ struct MirageRootView: View {
 
                 DisclosureGroup("Map and output observations", isExpanded: $showingMap) {
                     map.frame(height: 250).clipShape(RoundedRectangle(cornerRadius: 12))
-                    Button(model.mode == .preview ? "Zoom to preview position" : "Zoom to emulated location") {
+                    Button(model.mode == .preview ? "Zoom to preview position" : "Zoom to sent coordinate") {
                         guard model.running, let point = model.sent, point.isValid else { return }
                         mapPosition = .region(MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: point.lat, longitude: point.lng),
                                                                span: MKCoordinateSpan(latitudeDelta: 0.005, longitudeDelta: 0.005)))
@@ -194,13 +197,12 @@ struct MirageRootView: View {
                         }.font(.caption.monospacedDigit()).frame(maxWidth: .infinity, alignment: .leading)
                     }
                     Button("Observe iPhone location") { observer.request() }.buttonStyle(.bordered)
-                    Text("A transport acknowledgement does not prove another app used the location. Verify Google Maps on the phone separately.")
+                    Text("“Transport sent” means the developer service returned a reply. Compare the Core Location reading above, then open Google Maps to see which location it uses.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 if model.connected && !model.running {
                     Button("Clear connection and change output") { Task {
                         await model.resetConnection()
-                        if model.mode == .device && model.recoveryNeeded { observer.request() }
                     } }
                         .disabled(model.busy)
                 }
@@ -225,6 +227,19 @@ struct MirageRootView: View {
                 Marker("Observed", coordinate: location.coordinate).tint(.orange)
             }
         }.accessibilityLabel("Planned route and separately observed location")
+    }
+
+    private var testPointHint: String? {
+        guard !model.canRun, model.coordinate != nil, !model.busy, !model.stopping else { return nil }
+        if model.running { return "Stop the current playback to set another test point." }
+        if model.recoveryNeeded { return "Use Stop / Clear and verify a fresh real location first." }
+        if model.recordings.realActive { return "Stop and save the real journey in Recordings first." }
+        guard !model.connected else { return nil }
+        if model.mode == .device {
+            guard DeviceTransport.isAvailable else { return "Select Preview only and tap Connect to test the map in this build." }
+            if !model.pairingImported { return "In Setup, tap Check USB setup after preparing this iPhone on the Mac. Then tap Connect." }
+        }
+        return "Tap Connect above to enable Set test point."
     }
 
     private var setup: some View {
@@ -285,7 +300,6 @@ struct MirageRootView: View {
                     Button("Stop / Clear") {
                         Task {
                             await model.stop()
-                            if model.mode == .device && model.recoveryNeeded { observer.request() }
                         }
                     }.disabled(!model.canStop)
                 }.buttonStyle(.bordered)

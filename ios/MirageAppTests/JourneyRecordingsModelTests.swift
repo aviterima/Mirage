@@ -38,16 +38,20 @@ final class JourneyRecordingsModelTests: XCTestCase {
         await waitFor("Real recording starts") { model.active != nil && !model.busy }
         func observation(_ simulated: Bool?, age: Double = 0) -> LocationObservation {
             LocationObservation(coordinate: other, timestamp: Date().addingTimeInterval(-age),
-                                isSimulatedBySoftware: simulated, horizontalAccuracy: 5)
+                                isSimulatedBySoftware: simulated, horizontalAccuracy: 5, isProducedByAccessory: false)
         }
         model.captureReal(observation(nil), simulationActive: false)
         model.captureReal(observation(true), simulationActive: false)
         model.captureReal(observation(false), simulationActive: true)
         model.captureReal(observation(false, age: 60), simulationActive: false)
         model.captureReal(observation(false, age: -60), simulationActive: false)
+        model.captureReal(LocationObservation(coordinate: other, timestamp: Date(),
+            isSimulatedBySoftware: false, horizontalAccuracy: 3, isProducedByAccessory: true), simulationActive: false)
+        model.captureReal(LocationObservation(coordinate: other, timestamp: Date(),
+            isSimulatedBySoftware: false, horizontalAccuracy: 3), simulationActive: false)
         model.captureOutput(other, mode: .device)
         model.captureReal(LocationObservation(coordinate: point, timestamp: Date(),
-            isSimulatedBySoftware: false, horizontalAccuracy: 4), simulationActive: false)
+            isSimulatedBySoftware: false, horizontalAccuracy: 4, isProducedByAccessory: false), simulationActive: false)
         model.finish()
         await waitFor("Queued capture is saved before finish completes") {
             !model.busy && model.source == nil && model.active == nil && model.library.count == 1 && model.library.allSatisfy { $0.state == .saved }
@@ -153,7 +157,7 @@ final class JourneyRecordingsModelTests: XCTestCase {
         XCTAssertFalse(proof.connected); XCTAssertTrue(proof.recoveryNeeded)
         XCTAssertFalse(proof.startRealRecording(), "Clear must be followed by fresh real-location evidence")
         await proof.observe(LocationObservation(coordinate: point, timestamp: Date(),
-            isSimulatedBySoftware: false, horizontalAccuracy: 4))
+            isSimulatedBySoftware: false, horizontalAccuracy: 4, isProducedByAccessory: false))
         XCTAssertFalse(proof.recoveryNeeded); XCTAssertTrue(proof.canStartRealRecording)
         XCTAssertTrue(proof.startRealRecording())
         await waitFor("Real recording starts after recovery") { recordings.active != nil && !recordings.busy }
@@ -161,7 +165,7 @@ final class JourneyRecordingsModelTests: XCTestCase {
         XCTAssertFalse(proof.recoveryNeeded, "Backgrounding a cleared output must not invalidate a real recording")
         XCTAssertTrue(recordings.realActive)
         await proof.observe(LocationObservation(coordinate: other, timestamp: Date(),
-            isSimulatedBySoftware: false, horizontalAccuracy: 4))
+            isSimulatedBySoftware: false, horizontalAccuracy: 4, isProducedByAccessory: false))
         recordings.finish()
         await waitFor("Background real observation is saved") {
             !recordings.recording && recordings.active == nil && recordings.library.count == 1 &&

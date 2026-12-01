@@ -18,7 +18,7 @@ public struct LocationOutputCapabilities: Equatable, Sendable {
     }
 }
 
-/// Successful transport calls acknowledge only that command, never external-app behavior.
+/// The device adapter returns after reading a channel reply. Core Location observations are separate.
 public protocol LocationOutput: Sendable {
     var capabilities: LocationOutputCapabilities { get }
     /// Connect is idempotent for an existing healthy connection with the same setup.
@@ -44,12 +44,15 @@ public struct LocationObservation: Equatable, Sendable {
     public let timestamp: Date
     /// nil is unknown, never evidence that system simulation has stopped.
     public let isSimulatedBySoftware: Bool?
+    public let isProducedByAccessory: Bool?
     public let horizontalAccuracy: Double
     public init(coordinate: Coordinate, timestamp: Date, isSimulatedBySoftware: Bool?,
-                horizontalAccuracy: Double) {
+                horizontalAccuracy: Double, isProducedByAccessory: Bool? = nil) {
         self.coordinate = coordinate; self.timestamp = timestamp
         self.isSimulatedBySoftware = isSimulatedBySoftware; self.horizontalAccuracy = horizontalAccuracy
+        self.isProducedByAccessory = isProducedByAccessory
     }
+    public var isPhoneLocation: Bool { isSimulatedBySoftware == false && isProducedByAccessory == false }
 }
 
 public struct LocationOutputSnapshot: Equatable, Sendable {
@@ -157,7 +160,7 @@ public actor LocationOutputSession {
             guard token == generation else { return snapshot() }
             sentCoordinate = coordinate
             state = .active
-            message = output.capabilities.mode == .preview ? "Preview only. No device output." : "Coordinate sent. Verify the observed location independently."
+            message = output.capabilities.mode == .preview ? "Preview only. No device output." : "Coordinate sent. The developer service replied. Check the observed location."
         } catch {
             if token == generation { fail("Coordinate write failed: \(error.localizedDescription)") }
         }
@@ -189,7 +192,7 @@ public actor LocationOutputSession {
             } else {
                 state = .awaitingRealLocation; needsRecovery = true
                 clearCompletedAt = now()
-                message = "Clear acknowledged. Awaiting a fresh non-simulated location."
+                message = "The developer service replied to Stop. Waiting for a fresh iPhone location."
             }
         case .failure(let error):
             fail("Clear failed: \(error.localizedDescription). Recovery is still needed.")
@@ -206,11 +209,18 @@ public actor LocationOutputSession {
         observedLocation = observation
         guard state == .awaitingRealLocation, let clearCompletedAt,
               observation.timestamp > clearCompletedAt,
-              currentTime.timeIntervalSince(observation.timestamp) <= 15,
-              observation.isSimulatedBySoftware == false else { return }
+              currentTime.timeIntervalSince(observation.timestamp) <= 15 else { return }
+        guard observation.isPhoneLocation else {
+            if observation.isProducedByAccessory == true {
+                message = "The developer service replied to Stop. Core Location reported an accessory position. Waiting for an iPhone-sourced location."
+            } else {
+                message = "The developer service replied to Stop. Waiting for a fresh iPhone location."
+            }
+            return
+        }
         state = .restored
         needsRecovery = false
-        message = "A fresh non-simulated location was observed after clear."
+        message = "Core Location reported a fresh, non-simulated iPhone location after clear."
     }
 
     /// Call when the app suspends, the transport is lost, or another interruption occurs.

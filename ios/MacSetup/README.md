@@ -7,7 +7,7 @@ The Apple-silicon Mac application installs a recipient-registered Mirage build a
 1. On the Mac, download your private **Prepare-This-iPhone.zip** and double-click it. Open **Prepare This iPhone**.
 2. Connect one unlocked iPhone with a data cable. In Finder, select the phone under **Locations**. Approve **Trust** on the Mac and iPhone if requested. The device passcode is entered only on the iPhone.
 3. Click **Install Mirage and Prepare**. A companion-only package shows **Prepare This iPhone** and expects Mirage to be installed already. The Mac can use compatible, installed Xcode device support to prepare Apple's developer image. If the phone requests Developer Mode, follow Settings → Privacy & Security → Developer Mode, finish the restart, and retry.
-4. Open Mirage on the phone and check its USB setup import. A successful transfer supplies pairing. Follow Mirage's on-phone setup for the tunnel and test a point in Apple Maps. Restarting the iPhone may require a fresh developer image. Test untethered operation on the intended iOS build before delivery.
+4. Open Mirage on the phone and check that Setup imported the pairing record. Disconnect the Mac and leave other tunnel apps off. Select iPhone output, start a moving route and open Apple Maps to check the blue location dot. After stopping Mirage, check the blue dot returns to the phone’s physical location. A transfer confirms that pairing data arrived. If the direct connection fails or a point stays fixed during playback, record the result as a failed standalone trial. A restart may require the Mac to prepare the developer image again.
 
 ## Installing with an existing Xcode Personal Team
 

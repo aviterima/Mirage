@@ -46,13 +46,13 @@ final class JourneyRecordingsModel: ObservableObject {
             // Keep admission blocked until its finish command has completed.
             if self.source != nil { self.busy = false }
             self.status = kind == .real ? "Waiting for fresh verified real locations" :
-                kind == .preview ? "Recording preview positions; iPhone location is unchanged" : "Recording acknowledged iPhone output"
+                kind == .preview ? "Recording preview positions; iPhone location is unchanged" : "Recording sent coordinates with transport replies"
             await self.reload()
         }
     }
 
     func captureReal(_ value: LocationObservation, simulationActive: Bool) {
-        guard source == .real,
+        guard source == .real, value.isPhoneLocation,
               JourneyRecordingPolicy.acceptReal(isSimulatedBySoftware: value.isSimulatedBySoftware,
                 simulationActive: simulationActive, timestamp: value.timestamp, now: Date()) else { return }
         let observedUptime = ProcessInfo.processInfo.systemUptime + value.timestamp.timeIntervalSinceNow

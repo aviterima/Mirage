@@ -10,7 +10,7 @@ extern "C" {
 typedef struct MirageDeviceBridge MirageDeviceBridge;
 
 /* All functions block; call off the UI thread. Status is zero only on success.
-   A successful set/clear acknowledges the service, not an observed GPS result.
+   A successful set/clear means the transport read a channel reply. The caller must verify location independently.
    Never destroy a handle while another caller is using it. */
 MirageDeviceBridge *mirage_device_create(void);
 int32_t mirage_device_connect(MirageDeviceBridge *handle, const char *numeric_host,

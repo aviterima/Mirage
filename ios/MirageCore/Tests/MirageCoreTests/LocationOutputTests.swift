@@ -66,7 +66,7 @@ final class LocationOutputTests: XCTestCase {
         let stopped = await session.stop()
         clock.set(102)
         await session.observe(LocationObservation(coordinate: point, timestamp: Date(timeIntervalSince1970: 101),
-                                                  isSimulatedBySoftware: false, horizontalAccuracy: 1))
+                                                  isSimulatedBySoftware: false, horizontalAccuracy: 1, isProducedByAccessory: false))
         let restored = await session.snapshot()
         let revisions = [initial.revision, reread.revision, connected.revision, sent.revision,
                          stopped.revision, restored.revision]
@@ -199,13 +199,13 @@ final class LocationOutputTests: XCTestCase {
         clock.set(200)
         for (timestamp, source) in [(99.0, false as Bool?), (100, false), (101, nil), (102, true), (180, false)] {
             await session.observe(LocationObservation(coordinate: point, timestamp: Date(timeIntervalSince1970: timestamp),
-                                                      isSimulatedBySoftware: source, horizontalAccuracy: 5))
+                                                      isSimulatedBySoftware: source, horizontalAccuracy: 5, isProducedByAccessory: false))
             let pending = await session.snapshot()
             XCTAssertEqual(pending.state, .awaitingRealLocation)
             XCTAssertTrue(pending.recoveryNeeded)
         }
         await session.observe(LocationObservation(coordinate: point, timestamp: Date(timeIntervalSince1970: 199),
-                                                  isSimulatedBySoftware: false, horizontalAccuracy: 5))
+                                                  isSimulatedBySoftware: false, horizontalAccuracy: 5, isProducedByAccessory: false))
         let restored = await session.snapshot()
         XCTAssertEqual(restored.state, .restored)
         XCTAssertFalse(restored.recoveryNeeded)
@@ -217,13 +217,31 @@ final class LocationOutputTests: XCTestCase {
         await session.stop()
         clock.set(102)
         for sample in [
-            LocationObservation(coordinate: point, timestamp: Date(timeIntervalSince1970: 103), isSimulatedBySoftware: false, horizontalAccuracy: 1),
-            LocationObservation(coordinate: Coordinate(lat: .nan, lng: 0), timestamp: Date(timeIntervalSince1970: 101), isSimulatedBySoftware: false, horizontalAccuracy: 1),
-            LocationObservation(coordinate: point, timestamp: Date(timeIntervalSince1970: 101), isSimulatedBySoftware: false, horizontalAccuracy: -1)
+            LocationObservation(coordinate: point, timestamp: Date(timeIntervalSince1970: 103), isSimulatedBySoftware: false, horizontalAccuracy: 1, isProducedByAccessory: false),
+            LocationObservation(coordinate: Coordinate(lat: .nan, lng: 0), timestamp: Date(timeIntervalSince1970: 101), isSimulatedBySoftware: false, horizontalAccuracy: 1, isProducedByAccessory: false),
+            LocationObservation(coordinate: point, timestamp: Date(timeIntervalSince1970: 101), isSimulatedBySoftware: false, horizontalAccuracy: -1, isProducedByAccessory: false)
         ] { await session.observe(sample) }
         let snapshot = await session.snapshot()
         XCTAssertEqual(snapshot.state, .awaitingRealLocation)
         XCTAssertNil(snapshot.observedLocation)
+    }
+
+    func testAccessorySourceCannotConfirmThePhonesOwnLocation() async {
+        let clock = TestDateClock()
+        let session = LocationOutputSession(output: ControlledOutput(), now: { clock.now() })
+        await session.stop()
+        clock.set(105)
+        for (index, accessory) in ([true, nil] as [Bool?]).enumerated() {
+            await session.observe(LocationObservation(coordinate: point, timestamp: Date(timeIntervalSince1970: 101 + Double(index)),
+                isSimulatedBySoftware: false, horizontalAccuracy: 2, isProducedByAccessory: accessory))
+            let pending = await session.snapshot()
+            XCTAssertEqual(pending.state, .awaitingRealLocation)
+            XCTAssertEqual(pending.observedLocation?.isProducedByAccessory, accessory)
+        }
+        await session.observe(LocationObservation(coordinate: point, timestamp: Date(timeIntervalSince1970: 104),
+            isSimulatedBySoftware: false, horizontalAccuracy: 2, isProducedByAccessory: false))
+        let restored = await session.snapshot()
+        XCTAssertEqual(restored.state, .restored)
     }
 
     func testPersistedRecoveryConnectsOnlyToClearAndNeverAllowsWrites() async {
@@ -263,9 +281,9 @@ final class LocationOutputTests: XCTestCase {
         await session.stop()
         clock.set(105)
         await session.observe(LocationObservation(coordinate: point, timestamp: Date(timeIntervalSince1970: 104),
-                                                  isSimulatedBySoftware: true, horizontalAccuracy: 1))
+                                                  isSimulatedBySoftware: true, horizontalAccuracy: 1, isProducedByAccessory: false))
         await session.observe(LocationObservation(coordinate: point, timestamp: Date(timeIntervalSince1970: 103),
-                                                  isSimulatedBySoftware: false, horizontalAccuracy: 1))
+                                                  isSimulatedBySoftware: false, horizontalAccuracy: 1, isProducedByAccessory: false))
         let result = await session.snapshot()
         XCTAssertEqual(result.state, .awaitingRealLocation)
         XCTAssertEqual(result.observedLocation?.isSimulatedBySoftware, true)

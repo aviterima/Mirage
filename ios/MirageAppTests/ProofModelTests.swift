@@ -57,6 +57,44 @@ final class ProofModelTests: XCTestCase {
     private let recoveryKey = "deviceOutputMayNeedRecovery"
     private let point = Coordinate(lat: 32.2, lng: -110.9)
 
+    func testInteractionReportCorrelatesClearWithVerifiedRecoveryWithoutPrivateValues() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let report = InteractionReport(url: directory.appendingPathComponent("audit.json"))
+        report.enable(true)
+        let suite = "com.mirage.tests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let clock = FixtureObservationClock()
+        let model = ProofModel(defaults: defaults, deviceOutputFactory: { FixtureDeviceOutput() },
+            scenarioStore: ScenarioStore(fileURL: directory.appendingPathComponent("library.json")),
+            interactionReport: report, observationClock: { clock.now() })
+        model.host = "PRIVATE_HOST_SENTINEL"
+        await model.connect()
+        await model.stop()
+        let clear = report.log.events.filter { $0.control == .clear }
+        XCTAssertEqual(clear.map(\.result), [.request, .awaitingObservation])
+        XCTAssertEqual(clear.last?.state?.recoveryRequired, true)
+        clock.set(102)
+        let location = Coordinate(lat: 32.23456789, lng: -110.98765432)
+        await model.observe(LocationObservation(coordinate: location, timestamp: clock.now(), isSimulatedBySoftware: false,
+                                               horizontalAccuracy: 5, isProducedByAccessory: false))
+        let restored = try XCTUnwrap(report.log.events.last)
+        XCTAssertEqual(restored.operation, try XCTUnwrap(clear.first?.operation))
+        XCTAssertEqual(restored.result, .succeeded)
+        XCTAssertEqual(restored.state?.recoveryRequired, false)
+        let privateName = "PRIVATE_SAVED_NAME_SENTINEL"
+        let item = SavedScenario(id: "PRIVATE_SCENARIO_ID", name: privateName, kind: .place, dest: location)
+        _ = await model.saveScenario(item)
+        _ = await model.saveScenario(item)
+        XCTAssertEqual(report.log.events.last?.reason, .duplicateName)
+        let exported = String(decoding: try report.log.data(), as: UTF8.self)
+        for secret in [model.host, privateName, item.id, "32.23456789", "-110.98765432"] {
+            XCTAssertFalse(exported.contains(secret))
+        }
+    }
+
     func testDirectIsDefaultOnlyWithoutExistingTunnelSettingsAndPersistsChoice() throws {
         let name = "com.mirage.tests." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
@@ -106,6 +144,9 @@ final class ProofModelTests: XCTestCase {
         let context = try makeContext(output: output)
         defer { context.cleanDefaults() }
         let model = context.model
+        let manager = ObservedManager()
+        let observer = LocationObserver(manager: manager)
+        model.attachObserver(observer)
 
         model.mode = .preview
         model.outputModeChanged()
@@ -127,7 +168,9 @@ final class ProofModelTests: XCTestCase {
         await waitUntil("Device coordinate is acknowledged before Stop") { model.sent != nil }
         await model.stop()
         XCTAssertTrue(model.recoveryNeeded)
+        XCTAssertTrue(manager.allowsBackgroundLocationUpdates, "Keep receiving evidence for the acknowledged clear")
         await restore(context)
+        XCTAssertFalse(manager.allowsBackgroundLocationUpdates, "Release location delivery when the phone reports recovery")
         XCTAssertFalse(model.recoveryNeeded)
         XCTAssertNotNil(model.sent, "Keep the prior sent coordinate as diagnostic history")
         await model.backgrounded()
@@ -495,7 +538,7 @@ final class ProofModelTests: XCTestCase {
 
     private func observation(at time: Double, simulated: Bool?) -> LocationObservation {
         LocationObservation(coordinate: point, timestamp: Date(timeIntervalSince1970: time),
-                            isSimulatedBySoftware: simulated, horizontalAccuracy: 2)
+                            isSimulatedBySoftware: simulated, horizontalAccuracy: 2, isProducedByAccessory: false)
     }
 
     private func waitUntil(_ reason: String, predicate: @MainActor () -> Bool) async {

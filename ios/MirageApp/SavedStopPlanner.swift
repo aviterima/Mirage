@@ -87,6 +87,15 @@ final class SavedStopPlanner: ObservableObject {
     private let searchProvider: SearchProvider?
     private let routeProvider: RouteProvider?
     private var preparedAt: Date?
+    private var forecastDeparture: Date?
+    @Published private(set) var forecastLegs: [TripForecast.Leg] = []
+    func forecast(now: Date = Date()) -> TripForecast {
+        let destinations = needsRealStart ? stops[...] : stops.dropFirst()
+        let missing = destinations.dropFirst(forecastLegs.count).map { TripForecast.Leg(stop: $0.stop) }
+        let base = max(departure ?? now, now)
+        let start = max(base, forecastDeparture ?? base)
+        return TripForecast(legs: forecastLegs + missing, departure: start)
+    }
     private var original: SavedScenario?
     private var unresolvedRealStart = false
     private var originUsesReal: Bool { unresolvedRealStart || stops.first?.realOrigin == true }
@@ -316,6 +325,48 @@ final class SavedStopPlanner: ObservableObject {
         if proposal.improvesOrder { applyOrder(proposal.stops) }
     }
 
+    func useEndpoint(_ item: SavedScenario, asStart: Bool) throws {
+        guard var choice = StopChoice(saved: item) else { throw PlannerIssue.incomplete }
+        choice.stop.mode = mode; choice.stop.avgMph = mode.plannerSpeed
+        if kind == .place { kind = .route; original = nil; name = "" }
+        if asStart { select(choice, for: .start); return }
+        if stops.isEmpty { unresolvedRealStart = true }
+        if kind == .route, let last = stops.last, stops.count >= (needsRealStart ? 1 : 2) {
+            select(choice, for: .replace(last.id))
+        } else { select(choice, for: .next) }
+    }
+
+    func compose(_ source: ContinuationSource, connect: Bool, real: Coordinate?) throws {
+        var chosenStart: StopChoice?
+        var missingStart = false
+        if stops.isEmpty, !unresolvedRealStart {
+            if let origin = source.fixedOrigin {
+                chosenStart = StopChoice(name: source.originName, point: origin)
+            } else if let real {
+                var origin = StopChoice(name: "Current location", point: real)
+                origin.realOrigin = true; chosenStart = origin
+            } else { missingStart = true }
+        }
+        let additions: [StopChoice]
+        if let origin = stops.last?.point ?? chosenStart?.point {
+            additions = try source.block(from: origin, first: 0, single: false, connect: connect)
+        } else {
+            var rows = source.rows
+            guard !rows.isEmpty else { throw PlannerIssue.incomplete }
+            rows[0].stop.frozenRoute = nil
+            additions = rows
+        }
+        let count = stops.count + (chosenStart == nil ? 0 : 1) + additions.count
+        guard count <= (missingStart || unresolvedRealStart ? 100 : 101) else {
+            throw ContinuationBuildError("The composed itinerary would exceed 100 destinations.")
+        }
+        if kind != .itinerary { original = nil; name = ""; kind = .itinerary }
+        if let chosenStart { stops.append(chosenStart) }
+        if missingStart { unresolvedRealStart = true }
+        stops.append(contentsOf: additions.map { StopChoice($0.stop) })
+        changed()
+    }
+
     func addHike(_ additions: [SavedStop]) {
         guard !stops.isEmpty, stops.count + additions.count <= 101, !additions.isEmpty else { return }
         kind = .itinerary
@@ -328,7 +379,7 @@ final class SavedStopPlanner: ObservableObject {
         unresolvedRealStart = false; cancelSearch(); changed(); flushDraft()
     }
 
-    private func changed() { revision += 1; archives = []; message = nil }
+    private func changed() { revision += 1; archives = []; forecastLegs = []; forecastDeparture = nil; message = nil }
     private func invalidateIncoming(at i: Int) {
         if stops.indices.contains(i) { stops[i].stop.frozenRoute = nil }
     }
@@ -394,11 +445,17 @@ final class SavedStopPlanner: ObservableObject {
         return zip(paths, destinations).map(leg)
     }
 
-    private func directions(from origin: Coordinate, destinations: [StopChoice], departure: Date) async throws -> [ArchivedRoute] {
-        var current = origin; var routes: [ArchivedRoute] = []; var legDeparture = departure
+    private func directions(from origin: Coordinate, destinations: [StopChoice], departure: Date,
+                            onForecast: (([TripForecast.Leg]) -> Void)? = nil) async throws -> [ArchivedRoute] {
+        var current = origin, routes: [ArchivedRoute] = []
+        var legDeparture: Date? = departure
+        var timeline = TripForecast.Builder()
         for dest in destinations {
             try Task.checkCancellation()
             let archive: ArchivedRoute
+            if dest.stop.mode == .transit, legDeparture == nil {
+                throw PlannerIssue.unknownTransitDeparture
+            }
             if let frozen = dest.stop.frozenRoute, dest.stop.mode != .transit, dest.stop.mode != .fly, let first = frozen.points.first, let last = frozen.points.last,
                current.plannerMeters(to: first) < 200, (dest.stop.entrance ?? dest.point).plannerMeters(to: last) < 200 {
                 archive = try PlannerDirections.anchored(frozen, from: current)
@@ -407,23 +464,35 @@ final class SavedStopPlanner: ObservableObject {
             } else {
                 var routing = dest.stop
                 if !routing.ownRoutingPreferences, routing.routingTransitPref == nil { routing.routingTransitPref = original?.transitPref }
-                archive = try await PlannerDirections.route(from: current, to: routing, departure: legDeparture)
+                archive = try await PlannerDirections.route(from: current, to: routing, departure: legDeparture ?? departure)
             }
             let plannedLeg = leg((archive, dest))
             routes.append(archive); current = plannedLeg.endPoint ?? dest.point
-            legDeparture = legDeparture.addingTimeInterval(plannedLeg.travelSeconds + plannedLeg.dwellSeconds)
+            let entry = try timeline.add(plannedLeg)
+            onForecast?(timeline.legs)
+            if plannedLeg.stayUntilLeave { legDeparture = nil }
+            else if let travel = entry.travel { legDeparture = legDeparture?.addingTimeInterval(travel + plannedLeg.dwellSeconds) }
+            else { legDeparture = nil }
         }
         return routes
     }
 
-    func prepare() async throws -> [ItineraryLeg] {
+    func prepare(refresh: Bool = false) async throws -> [ItineraryLeg] {
         InteractionReport.shared.event(.plan, .request)
         guard complete, kind != .place, let first = stops.first, !preparing else { throw PlannerIssue.incomplete }
         let edit = revision, dests = Array(stops.dropFirst())
-        let fresh = !dests.contains { $0.stop.mode == .transit } || (preparedAt?.timeIntervalSinceNow ?? -1000) > -60
-        if archives.count == dests.count && fresh { return zip(archives, dests).map(leg) }
+        let containsTransit = dests.contains { $0.stop.mode == .transit }
+        let missedTransit = containsTransit && forecast().rows.contains { $0.constraint == .outdatedTransit }
+        let fresh = !containsTransit || (!missedTransit && (preparedAt?.timeIntervalSinceNow ?? -1000) > -60)
+        if !refresh, archives.count == dests.count && fresh { return zip(archives, dests).map(leg) }
         preparing = true; defer { preparing = false }
-        let paths = try await directions(from: first.point, destinations: dests, departure: max(Date(), departure ?? Date()))
+        let now = Date(), begins = max(now, departure ?? now)
+        forecastDeparture = begins
+        forecastLegs = []
+        if refresh { archives = []; preparedAt = nil }
+        let paths = try await directions(from: first.point, destinations: dests, departure: begins) { rows in
+            if self.revision == edit { self.forecastLegs = rows }
+        }
         guard edit == revision else { throw PlannerIssue.edited }
         archives = paths; preparedAt = Date()
         return zip(paths, dests).map(leg)
@@ -461,7 +530,8 @@ final class SavedStopPlanner: ObservableObject {
             stops.append(StopChoice(SavedStop(name: item.destName.isEmpty ? item.name : item.destName,
                 point: dest, dwellMinutes: item.defaultStayMinutes, mode: item.travelMode,
                 avgMph: item.speeds[item.travelMode] ?? item.travelMode.plannerSpeed, address: item.destAddress,
-                placeId: item.destPlaceId, frozenRoute: item.frozenRoute, arrivalActivity: item.arrivalActivity,
+                placeId: item.destPlaceId, frozenRoute: item.frozenRoute,
+                arriveByMillis: item.stops.first(where: { $0.point == dest })?.arriveByMillis, arrivalActivity: item.arrivalActivity,
                 entrance: item.entrance, stayUntilLeave: item.stayUntilLeave)))
         }
     }
@@ -511,6 +581,13 @@ final class SavedStopPlanner: ObservableObject {
             if archives.indices.contains(index) { stop.frozenRoute = archives[index] }
             return stop
         } : []
+        // The Android backup schema stores arrival targets on stops. Preserve a single
+        // route's target there without duplicating its potentially large route archive.
+        if kind == .route, last.stop.arriveByMillis != nil {
+            var destination = last.stop
+            destination.frozenRoute = nil
+            item.stops = [destination]
+        }
         return item
     }
 }

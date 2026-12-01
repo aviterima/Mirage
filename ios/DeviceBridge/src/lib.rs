@@ -13,11 +13,15 @@ use std::{
     ffi::{CStr, c_char},
     future::Future,
     net::{IpAddr, SocketAddr, SocketAddrV6},
+    sync::atomic::{AtomicU64, Ordering},
     sync::mpsc::{SyncSender, sync_channel},
     thread::JoinHandle,
     time::Duration,
 };
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::{
+    Mutex,
+    mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
+};
 use zeroize::Zeroizing;
 
 mod tls_tunnel;
@@ -212,6 +216,41 @@ async fn bounded_status<T>(operation: impl Future<Output = Result<T, i32>>) -> R
         .unwrap_or(Err(TIMED_OUT))
 }
 
+// Mirage has one phone-output destination. A retired worker can outlive its
+// Swift transport while a replacement worker is already sending a new point.
+static NEXT_CONNECTION: AtomicU64 = AtomicU64::new(1);
+static LAST_LOCATION_WRITER: Mutex<Option<u64>> = Mutex::const_new(None);
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum LocationAction {
+    Set,
+    Clear,
+    Close,
+}
+
+async fn update_location(
+    writers: &Mutex<Option<u64>>,
+    connection: u64,
+    action: LocationAction,
+    operation: impl Future<Output = Result<(), IdeviceError>>,
+) -> Result<(), i32> {
+    // Hold the lock through the wire operation. Ownership checks alone would
+    // allow an old clear to land after another worker's successful set.
+    let mut writer = writers.lock().await;
+    if action == LocationAction::Close && *writer != Some(connection) {
+        return Ok(());
+    }
+    if action == LocationAction::Set {
+        // A send can reach the phone even if its reply is lost.
+        *writer = Some(connection);
+        return bounded(operation, WRITE_FAILED).await;
+    }
+    // Explicit recovery must work after a failed write, reconnection or launch.
+    bounded(operation, CLEAR_FAILED).await?;
+    *writer = None;
+    Ok(())
+}
+
 fn service_failure(error: IdeviceError) -> i32 {
     match error {
         IdeviceError::ServiceNotFound
@@ -304,11 +343,18 @@ async fn connected(
             return false;
         }
     };
+    let connection_id = NEXT_CONNECTION.fetch_add(1, Ordering::Relaxed);
 
     // A clear after failure/relaunch reconnects and clears the device. It never
     // sends a position first and never silently resumes the previous route.
     if matches!(initial.command, Command::Clear) {
-        let result = bounded(location.clear(), CLEAR_FAILED).await;
+        let result = update_location(
+            &LAST_LOCATION_WRITER,
+            connection_id,
+            LocationAction::Clear,
+            location.clear(),
+        )
+        .await;
         let status = result.as_ref().err().copied().unwrap_or(OK);
         let _ = initial.reply.send(status);
         if result.is_err() {
@@ -330,14 +376,26 @@ async fn connected(
                 latitude,
                 longitude,
             } => {
-                let result = bounded(location.set(latitude, longitude), WRITE_FAILED).await;
+                let result = update_location(
+                    &LAST_LOCATION_WRITER,
+                    connection_id,
+                    LocationAction::Set,
+                    location.set(latitude, longitude),
+                )
+                .await;
                 (
                     result.as_ref().err().copied().unwrap_or(OK),
                     result.is_err(),
                 )
             }
             Command::Clear => {
-                let result = bounded(location.clear(), CLEAR_FAILED).await;
+                let result = update_location(
+                    &LAST_LOCATION_WRITER,
+                    connection_id,
+                    LocationAction::Clear,
+                    location.clear(),
+                )
+                .await;
                 (
                     result.as_ref().err().copied().unwrap_or(OK),
                     result.is_err() || provider.endpoint.same_phone,
@@ -353,10 +411,15 @@ async fn connected(
             Command::Shutdown => {
                 // Best effort only. The app must retain its recovery marker;
                 // destruction does not prove restoration of real location.
-                let status = bounded(location.clear(), CLEAR_FAILED)
-                    .await
-                    .err()
-                    .unwrap_or(OK);
+                let status = update_location(
+                    &LAST_LOCATION_WRITER,
+                    connection_id,
+                    LocationAction::Close,
+                    location.clear(),
+                )
+                .await
+                .err()
+                .unwrap_or(OK);
                 let _ = request.reply.send(status);
                 break true;
             }
@@ -592,6 +655,95 @@ pub unsafe extern "C" fn mirage_device_destroy(handle: *mut MirageDeviceBridge) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn dropping_a_connected_worker_without_a_write_or_after_clear_sends_nothing() {
+        let writers = Mutex::new(None);
+        let events = std::cell::RefCell::new(Vec::new());
+        let record = |event| {
+            let events = &events;
+            async move {
+                events.borrow_mut().push(event);
+                Ok(())
+            }
+        };
+        update_location(&writers, 1, LocationAction::Close, record("close"))
+            .await
+            .unwrap();
+        assert!(events.borrow().is_empty());
+        update_location(&writers, 1, LocationAction::Set, record("set"))
+            .await
+            .unwrap();
+        update_location(&writers, 1, LocationAction::Clear, record("clear"))
+            .await
+            .unwrap();
+        update_location(&writers, 1, LocationAction::Close, record("close"))
+            .await
+            .unwrap();
+        assert_eq!(*events.borrow(), ["set", "clear"]);
+    }
+
+    #[tokio::test]
+    async fn lost_reply_retains_recovery_and_explicit_clear_works_on_a_new_worker() {
+        let writers = Mutex::new(None);
+        let lost = || async { Err(IdeviceError::NoEstablishedConnection) };
+        assert_eq!(
+            update_location(&writers, 1, LocationAction::Set, lost()).await,
+            Err(WRITE_FAILED)
+        );
+        assert_eq!(
+            update_location(&writers, 1, LocationAction::Close, lost()).await,
+            Err(CLEAR_FAILED)
+        );
+        assert_eq!(*writers.lock().await, Some(1));
+        update_location(&writers, 2, LocationAction::Clear, async { Ok(()) })
+            .await
+            .unwrap();
+        assert_eq!(*writers.lock().await, None);
+    }
+
+    #[tokio::test]
+    async fn retired_worker_cannot_clear_a_replacement_workers_location() {
+        let writers = Mutex::new(None);
+        update_location(&writers, 1, LocationAction::Set, async { Ok(()) })
+            .await
+            .unwrap();
+        update_location(&writers, 2, LocationAction::Set, async { Ok(()) })
+            .await
+            .unwrap();
+        update_location(&writers, 1, LocationAction::Close, async {
+            panic!("retired cleanup sent")
+        })
+        .await
+        .unwrap();
+        assert_eq!(*writers.lock().await, Some(2));
+        update_location(&writers, 2, LocationAction::Close, async { Ok(()) })
+            .await
+            .unwrap();
+        assert_eq!(*writers.lock().await, None);
+    }
+
+    #[tokio::test]
+    async fn pending_close_finishes_before_the_next_workers_set() {
+        let writers = &Mutex::new(Some(1));
+        let (started, closing) = tokio::sync::oneshot::channel();
+        let (finish, finished) = tokio::sync::oneshot::channel();
+        let closing_worker = update_location(writers, 1, LocationAction::Close, async {
+            started.send(()).unwrap();
+            finished.await.unwrap();
+            Ok(())
+        });
+        let next_worker = async {
+            closing.await.unwrap();
+            assert!(writers.try_lock().is_err());
+            finish.send(()).unwrap();
+            update_location(writers, 2, LocationAction::Set, async { Ok(()) }).await
+        };
+        let (closed, set) = tokio::join!(closing_worker, next_worker);
+        closed.unwrap();
+        set.unwrap();
+        assert_eq!(*writers.lock().await, Some(2));
+    }
 
     #[test]
     fn direct_endpoints_validate_v6_interface_and_reject_nonunicast_inputs() {

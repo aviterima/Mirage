@@ -259,15 +259,24 @@ public struct ItineraryPlayback: Sendable {
         if phase == .arrived { return 0 }
         guard !legs[index].stayUntilLeave else { return nil }
         if phase == .staying { return remainingStay / scale }
-        let path = paths[index]
-        var time = elapsed, remaining = legs[index].dwellSeconds
-        while time < path.seconds {
-            let interval = path.paceInterval(at: time, useEstimate: usesDriveEstimate, offsetMph: driveOffsetMph)
-            guard interval.end > time else { return nil }
-            remaining += (interval.end - time) / interval.rate
-            time = interval.end
+        return paths[index].remainingTravel(from: elapsed, useEstimate: usesDriveEstimate, offset: driveOffsetMph)
+            .map { ($0 + legs[index].dwellSeconds) / scale }
+    }
+
+    public func forecast(now: Date, scheduled: Date? = nil, actualArrival: Date? = nil) -> TripForecast {
+        let forecasts = legs.indices.dropFirst(index).map { i in
+            let current = i == index
+            let atStop = current && phase != .traveling
+            let elapsedTravel = current ? min(elapsed, paths[i].seconds) : 0
+            let stay = current && phase == .arrived ? 0 : atStop ? remainingStay : legs[i].dwellSeconds
+            var leg = TripForecast.Leg(legs[i], motion: paths[i], from: elapsedTravel, stay: stay,
+                                       useEstimate: usesDriveEstimate, offset: driveOffsetMph,
+                                       checkBoarding: false, finished: current && phase == .arrived)
+            if atStop { leg.atStop = true; leg.actualArrival = actualArrival }
+            return leg
         }
-        return remaining / scale
+        return TripForecast(legs: forecasts, departure: max(now,scheduled ?? now), scale: scale,
+                            initialConstraint: paused || held ? .paused : nil)
     }
 
     public mutating func adjustStay(by seconds: Double, at time: Double) throws {

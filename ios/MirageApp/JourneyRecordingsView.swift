@@ -49,7 +49,7 @@ struct JourneyRecordingsView: View {
                         recordings.start(model.mode == .preview ? .preview : .emulated)
                     }.disabled(recordings.recording).accessibilityIdentifier("record-emulated-day")
                     Text(model.mode == .preview ? "Preview recordings are labeled separately; they do not represent changed iPhone location." :
-                        "Captures acknowledged output across sessions. Gaps mark intervals without acknowledged output.")
+                        "Saves each coordinate after the developer service replies. Gaps show intervals without a recorded reply.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }

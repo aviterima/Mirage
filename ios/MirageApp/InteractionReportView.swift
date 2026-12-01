@@ -3,20 +3,20 @@ import MirageCore
 
 @MainActor
 final class InteractionReport: ObservableObject {
-    static let shared = InteractionReport()
+    static let shared = InteractionReport(url: try? PrivateFiles.directory().appendingPathComponent("interactions.json"))
     @Published private(set) var log = InteractionAudit()
     @Published private(set) var notice: String?
     private let url: URL?
     private let writer = DispatchQueue(label: "com.mirage.interaction-log", qos: .utility)
     private var revision = 0
 
-    private init() {
-        url = try? PrivateFiles.directory().appendingPathComponent("interactions.json")
+    init(url: URL?) {
+        self.url = url
         guard let url, FileManager.default.fileExists(atPath: url.path) else { return }
         do {
             let file = try FileHandle(forReadingFrom: url)
             defer { try? file.close() }
-            log = try InteractionAudit.restore(from: file.read(upToCount: 131_073) ?? Data())
+            log = try InteractionAudit.restore(from: file.read(upToCount: InteractionAudit.maximumBytes + 1) ?? Data())
         } catch { notice = "The stored log could not be opened. Clear it to start a new log." }
     }
 
@@ -31,11 +31,23 @@ final class InteractionReport: ObservableObject {
         write(updated)
     }
     @discardableResult
-    func event(_ category: ActivityCategory, _ result: ActivityResult) -> UUID? {
+    func event(_ category: ActivityCategory, _ result: ActivityResult, state: ActivityState? = nil) -> UUID? {
         guard log.enabled else { return nil }
         var updated = log
-        let marker = updated.record(category, result)
+        let marker = updated.record(category, result, state: state)
         return write(updated) ? marker : nil
+    }
+
+    func begin(_ category: ActivityCategory, _ control: ActivityControl, _ state: ActivityState) -> ActivityOperation? {
+        guard log.enabled else { return nil }
+        var updated = log
+        let operation = updated.begin(category, control: control, state: state)
+        return write(updated) ? operation : nil
+    }
+
+    func outcome(_ operation: ActivityOperation?, _ result: ActivityResult, _ reason: ActivityReason? = nil, _ state: ActivityState) {
+        var updated = log
+        if updated.outcome(operation, result, reason: reason, state: state) { write(updated) }
     }
 
     @discardableResult
@@ -73,15 +85,19 @@ struct InteractionReportView: View {
         Form {
             Section {
                 Toggle("Record interactions", isOn: Binding(get: { report.log.enabled }, set: { report.enable($0) }))
-                Text("Keep up to 300 actions on this iPhone to diagnose a problem. The report includes action categories, timestamps and problem markers.").font(.footnote)
+                Text("Keep the latest 300 actions on this iPhone. Random IDs link requests with outcomes. Reports include elapsed time and whether playback, recording or recovery was active. Coordinates, place names and device identifiers are excluded.").font(.footnote)
             }
             Section {
                 Button("Mark a problem") {
-                    if let id = report.event(.marker, .mark) { message = "Marked " + String(id.uuidString.prefix(8)) }
+                    if let id = report.event(.marker, .mark) { message = "Problem marker " + id.uuidString }
                 }.disabled(!report.log.enabled)
                 LabeledContent("Recorded actions", value: String(report.log.events.count))
                 Button("Export report…") {
-                    do { document = try BackupDocument(data: report.log.data()); exporting = true }
+                    let build = InteractionAudit.Build(
+                        appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
+                        buildNumber: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "",
+                        system: ProcessInfo.processInfo.operatingSystemVersion)
+                    do { document = try BackupDocument(data: report.log.data(build: build)); exporting = true }
                     catch { message = "Unable to prepare the report." }
                 }.disabled(report.log.events.isEmpty)
                 Button("Clear report", role: .destructive) { confirmClear = true }.disabled(report.log.events.isEmpty && report.notice == nil)

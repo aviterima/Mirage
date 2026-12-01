@@ -26,26 +26,88 @@ public actor ScenarioStore {
         return try BackupCodec.decode(data)
     }
 
+    private struct UndoRecord: Codable {
+        let before: Data
+        let after: Data
+    }
+
+    private var undoFiles: [URL] {
+        [fileURL.appendingPathExtension("undo"), fileURL.appendingPathExtension("undo-next")]
+    }
+
+    private func matchingUndo(_ current: Data) -> (file: URL, record: UndoRecord)? {
+        for url in undoFiles {
+            guard let handle = try? FileHandle(forReadingFrom: url) else { continue }
+            defer { try? handle.close() }
+            let maxSize = BackupCodec.maxBytes * 2 + 4096
+            guard let data = try? handle.read(upToCount: maxSize + 1), data.count <= maxSize,
+                  let record = try? PropertyListDecoder().decode(UndoRecord.self, from: data),
+                  record.after == current, record.before != current else { continue }
+            return (url, record)
+        }
+        return nil
+    }
+
+    public func canUndo() throws -> Bool { matchingUndo(try BackupCodec.encode(load())) != nil }
+
+    public func undo(expected: [SavedScenario]) throws -> [SavedScenario] {
+        let current = try load()
+        guard current == expected, let match = matchingUndo(try BackupCodec.encode(current)) else {
+            throw BackupError.invalid("The saved library changed. Refresh before restoring.")
+        }
+        let previous = try BackupCodec.decode(match.record.before)
+        // Clear stale slots before the atomic rollback so a crash cannot enable a second undo.
+        for file in undoFiles where file != match.file && FileManager.default.fileExists(atPath: file.path) {
+            try FileManager.default.removeItem(at: file)
+        }
+        try atomicWriter(match.record.before, fileURL)
+        try? FileManager.default.removeItem(at: match.file)
+        return previous
+    }
+
+    private func writeChange(_ items: [SavedScenario], from previous: [SavedScenario], onlyRecency: Bool = false) throws {
+        let before = try BackupCodec.encode(previous), after = try BackupCodec.encode(items)
+        guard before != after else {
+            if !FileManager.default.fileExists(atPath: fileURL.path) { try save(items) }
+            return
+        }
+        let active = matchingUndo(before)
+        if onlyRecency && active == nil { try save(items); return }
+        try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        // Stage in the other slot. If writing the library fails, the previous undo still matches its contents.
+        let slots = undoFiles
+        let target = active?.file == slots[0] ? slots[1] : slots[0]
+        let record = UndoRecord(before: onlyRecency ? (active?.record.before ?? before) : before, after: after)
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        try atomicWriter(encoder.encode(record), target)
+        try atomicWriter(after, fileURL)
+        for file in slots where file != target { try? FileManager.default.removeItem(at: file) }
+    }
+
     public func save(_ items: [SavedScenario]) throws {
         let data = try BackupCodec.encode(items)
         try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try atomicWriter(data, fileURL)
+        for file in undoFiles { try? FileManager.default.removeItem(at: file) }
     }
 
     /// Read/modify/write stays inside this actor without suspension. A stale UI cache
     /// cannot erase another saved item, and a corrupt existing file is never replaced.
     @discardableResult
     public func append(_ item: SavedScenario, requireUniqueName: Bool = false) throws -> [SavedScenario] {
-        var items = try load()
+        let previous = try load()
+        var items = previous
         if requireUniqueName { try checkName(item.name, against: items) }
         items.append(item)
-        try save(items)
+        try writeChange(items, from: previous)
         return items
     }
 
     /// Match the exact row the user saw. Older Android backups may have repeated or empty IDs.
     public func revise(at index: Int, expected: SavedScenario, replacement: SavedScenario?) throws -> [SavedScenario] {
-        var items = try load()
+        let previous = try load()
+        var items = previous
         guard items.indices.contains(index), items[index] == expected else {
             throw BackupError.invalid("The saved item changed. Open it again and retry.")
         }
@@ -56,7 +118,9 @@ public actor ScenarioStore {
             items[index] = replacement
         }
         else { items.remove(at: index) }
-        try save(items)
+        var used = expected
+        used.lastUsedAt = replacement?.lastUsedAt ?? expected.lastUsedAt
+        try writeChange(items, from: previous, onlyRecency: replacement == used)
         return items
     }
 
@@ -70,7 +134,9 @@ public actor ScenarioStore {
     @discardableResult
     public func importBackup(_ data: Data) throws -> [SavedScenario] {
         let items = try BackupCodec.decode(data)
-        try save(items)
+        // A valid import can also repair an unreadable existing database.
+        if let previous = try? load() { try writeChange(items, from: previous) }
+        else { try save(items) }
         return items
     }
 

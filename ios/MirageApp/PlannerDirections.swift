@@ -3,12 +3,13 @@ import MapKit
 import MirageCore
 
 enum PlannerIssue: LocalizedError {
-    case incomplete, edited, noDirections(String), unusableGeometry
+    case incomplete, edited, noDirections(String), unusableGeometry, unknownTransitDeparture
     var errorDescription: String? {
         switch self {
         case .incomplete: return "Choose a start and a destination first."
         case .edited: return "The plan changed during routing. Calculate the updated route."
         case .noDirections(let mode): return "No \(mode.lowercased()) directions are available for this leg. Choose another stop or travel mode."
+        case .unknownTransitDeparture: return "The next transit departure depends on an open-ended stay. Set a stay duration or add transit when you leave."
         case .unusableGeometry: return "The route provider returned incomplete geometry."
         }
     }

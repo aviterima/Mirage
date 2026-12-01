@@ -61,8 +61,10 @@ final class DeviceTransport: LocationOutput, @unchecked Sendable {
                 catch DeviceTransportError.timedOut { continue }
             }
             throw LocationConnectionUnavailable("The paired developer service did not accept a direct connection on this iPhone.")
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
-            throw LocationConnectionUnavailable(error.localizedDescription + " Direct output remains unverified. Retry or select a configured tunnel in Setup.")
+            throw LocationConnectionUnavailable(error.localizedDescription + " Check Wi-Fi and Mirage’s Local Network permission, then retry. Standalone playback needs this direct connection.")
         }
         #else
         throw DeviceTransportError.notBuilt
@@ -186,9 +188,9 @@ enum DeviceTransportError: LocalizedError {
         case .connectionFailed:
             "Remote Pairing could not connect. Check the Remote Pairing endpoint and loopback tunnel, then verify Developer Mode and the prepared cryptex developer image."
         case .writeFailed:
-            "The device did not acknowledge the location. Output is uncertain; Stop must attempt recovery."
+            "Mirage could not confirm a reply to the location command. Use Stop to recover."
         case .clearFailed:
-            "The device did not acknowledge Stop. Reconnect the tunnel and retry Stop; real location is not yet verified."
+            "Mirage could not confirm a reply to Stop. Reconnect, tap Stop again, then check the iPhone location."
         case .timedOut:
             "Developer services timed out. Output may remain simulated; restore the tunnel and retry Stop."
         case .alreadyConnected:

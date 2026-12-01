@@ -10,6 +10,7 @@ struct ItineraryMotion: Sendable {
     private let exit: RoutePlayback?
     private let timing: [PaceStep]
     let skippedArrival: Bool
+    var totalDistance: Double { route.distanceMeters + (exit?.distanceMeters ?? 0) + (approach?.distanceMeters ?? 0) }
     var endpoint: Coordinate { points[points.count - 1] }
     var departureDoor: Coordinate? { approach?.points.dropLast().last }
 
@@ -74,6 +75,17 @@ struct ItineraryMotion: Sendable {
         guard end > elapsed, average > 0, average.isFinite else { return (1, seconds) }
         let ratio = max(5, reference + offsetMph) * 0.44704 / average
         return (min(1000, max(0.001, ratio)), end)
+    }
+
+    func remainingTravel(from elapsed: Double, useEstimate: Bool, offset: Double) -> Double? {
+        var time = elapsed, remaining = 0.0
+        while time < seconds {
+            let interval = paceInterval(at: time, useEstimate: useEstimate, offsetMph: offset)
+            guard interval.end > time else { return nil }
+            remaining += (interval.end - time) / interval.rate
+            time = interval.end
+        }
+        return remaining
     }
 
     private func stepIndex(at time: Double) -> Int {

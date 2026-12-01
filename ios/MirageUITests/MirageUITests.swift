@@ -19,6 +19,8 @@ final class MirageUITests: XCTestCase {
         app.buttons["connect-output"].tap()
         XCTAssertTrue(app.staticTexts["This build supports preview only. Use a device-enabled build for iPhone output."].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["set-test-point"].isEnabled)
+        XCTAssertEqual(app.staticTexts["test-point-next-step"].label,
+                       "Select Preview only and tap Connect to test the map in this build.")
         app.tabBars.buttons["Saved"].tap()
         XCTAssertTrue(app.buttons["Import backup…"].waitForExistence(timeout: 5))
         capture(app, name: "Saved library and backup controls")

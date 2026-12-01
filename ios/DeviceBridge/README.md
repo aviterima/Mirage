@@ -1,9 +1,10 @@
 # Native iPhone developer-service bridge
 
 This is a real coordinate-output adapter. It is experimental and has no physical
-iPhone acceptance result. A successful write means the developer service replied;
-it does not establish that Core Location, Google Maps or another consumer used the
-coordinate. A clear reply does not establish restoration of real location.
+iPhone acceptance result. The pinned dependency sends each Set or Stop command,
+reads a reply from the channel and discards its payload. A successful return confirms
+that round trip. Verify the resulting Core Location reading and check Google Maps
+separately. After Stop, Mirage waits for a fresh position sourced from the iPhone.
 
 ## Dependency and protocol
 
@@ -93,10 +94,12 @@ are separately bounded by a 10-second timeout.
 Failed or timed-out DVT operations discard the broken session; a subsequent clear
 reconnects with the retained configuration and issues clear without first sending
 a position. Connection teardown is separately bounded. The session above this
-bridge serializes commands, sends endpoint keepalives through ordinary acknowledged
+bridge serializes commands, sends endpoint keepalives through ordinary coordinate
 writes, and handles stale callbacks. The bridge does not report independent GPS
-observations or claim recovery after destruction. Automatic destruction makes a
-best-effort clear only. Connect is idempotent with identical endpoint and pairing
+observations or claim recovery after destruction. Automatic destruction can send a
+best-effort clear only from the latest connection that attempted a write. An explicit
+Stop can also recover after a lost reply or process restart. Replacement connections
+within this process serialize their device operations with cleanup. Connect is idempotent with identical endpoint and pairing
 bytes, and rejects configuration replacement while a connection is alive.
 
 ## Device setup

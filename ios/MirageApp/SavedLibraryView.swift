@@ -30,10 +30,11 @@ private struct LibraryRow: Identifiable {
 struct SavedLibraryView: View {
     @ObservedObject var model: ProofModel
     @ObservedObject var observer: LocationObserver
-    let openPlan: (SavedScenario) -> Void
+    let openPlan: (LibraryPlanSelection) -> Void
     let importBackup: () -> Void
     let exportBackup: () -> Void
     @State private var filter = LibraryFilter.all
+    @State private var favoritesOnly = false
     @State private var query = ""
     @State private var editing: LibraryRow?
     @State private var creating = false
@@ -43,7 +44,7 @@ struct SavedLibraryView: View {
         let words = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return model.saved.enumerated().compactMap { index, item -> LibraryRow? in
             let terms = [item.name, item.destName, item.destAddress] + item.aliases
-            guard filter.matches(item.kind), words.isEmpty || terms.contains(where: { $0.localizedCaseInsensitiveContains(words) }) else { return nil }
+            guard filter.matches(item.kind), !favoritesOnly || item.favorite, words.isEmpty || terms.contains(where: { $0.localizedCaseInsensitiveContains(words) }) else { return nil }
             return LibraryRow(id: index, item: item)
         }.sorted { a, b in
             if a.item.favorite != b.item.favorite { return a.item.favorite }
@@ -68,6 +69,10 @@ struct SavedLibraryView: View {
             Picker("Show", selection: $filter) {
                 ForEach(LibraryFilter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }.pickerStyle(.segmented)
+            Toggle("Favorites only", isOn: $favoritesOnly)
+            if model.canUndoLibrary {
+                Button("Undo library change") { Task { await model.undoLibrary() } }.disabled(model.libraryBusy)
+            }
             if rows.isEmpty {
                 ContentUnavailableView(model.saved.isEmpty ? "No saved places or plans" : "No matches",
                                        systemImage: "bookmark", description: Text(model.saved.isEmpty ? "Save a place or plan from the map, or import a Mirage backup." : "Try another search or category."))
@@ -75,7 +80,7 @@ struct SavedLibraryView: View {
             ForEach(rows) { row in
                 HStack {
                     Button {
-                        openPlan(row.item)
+                        openPlan(LibraryPlanSelection(item: row.item, action: .open))
                         var used = row.item
                         used.lastUsedAt = Int64(Date().timeIntervalSince1970 * 1000)
                         Task { await model.reviseSaved(at: row.id, expected: row.item, replacement: used) }
@@ -95,6 +100,14 @@ struct SavedLibraryView: View {
                     .buttonStyle(.borderless)
                     .accessibilityIdentifier("library-item-\(row.item.name)")
                     Menu {
+                        if !model.running {
+                            if row.item.kind == .place {
+                                Button("Use as start") { openPlan(LibraryPlanSelection(item: row.item, action: .useStart)) }
+                                Button("Use as destination") { openPlan(LibraryPlanSelection(item: row.item, action: .useDestination)) }
+                            } else {
+                                Button("Add to itinerary") { openPlan(LibraryPlanSelection(item: row.item, action: .compose)) }
+                            }
+                        }
                         Button("Edit details") { editing = row }
                         Button(row.item.favorite ? "Remove from favorites" : "Add to favorites") {
                             var edited = row.item

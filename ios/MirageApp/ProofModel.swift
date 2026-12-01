@@ -31,6 +31,7 @@ final class ProofModel: ObservableObject {
     @Published var sent: Coordinate?
     @Published var route: [Coordinate] = []
     @Published var saved: [SavedScenario] = []
+    @Published private(set) var canUndoLibrary = false
     @Published var libraryBusy = false
     @Published var savedName = "Test point"
     @Published var pairingImported = false
@@ -44,7 +45,8 @@ final class ProofModel: ObservableObject {
     private var recordedHold = false
     private var session: LocationOutputSession?
     private var lastSnapshotRevision: UInt64 = 0
-    @Published var plannerSelection: SavedScenario?
+    private var awaitingClearEvidence = false
+    @Published var plannerSelection: LibraryPlanSelection?
     @Published private(set) var canUndoItineraryEdit = false
     @Published private(set) var canLeaveStop = false
     @Published private(set) var liveScale = 1.0
@@ -55,6 +57,11 @@ final class ProofModel: ObservableObject {
         return itinerary.legs[itinerary.index].mode == .drive
     }
     private var itinerary: ItineraryPlayback?
+    private var arrivalDate: Date?
+    private var trackedStopIndex: Int?
+    func currentForecast(now: Date = Date()) -> TripForecast? {
+        itinerary?.forecast(now: now, scheduled: departure, actualArrival: arrivalDate)
+    }
     private var departure: Date?
     private weak var observer: LocationObserver?
     private var outputID: UUID?
@@ -94,6 +101,16 @@ final class ProofModel: ObservableObject {
     private var libraryRevision: UInt64 = 0
     private var isConfiguredPreview = false
     private let defaults: UserDefaults
+    private let interactionReport: InteractionReport
+    private var clearAudit: ActivityOperation?
+    private var diagnosticState: ActivityState {
+        ActivityState(output: mode == .preview ? .preview : (deviceMethod == .direct ? .direct : .tunnel),
+            connected: connected, playing: running, paused: paused, recoveryRequired: recoveryNeeded,
+            interruptedTrip: recoverableTripName != nil, recording: recordings.recording)
+    }
+    private func outcome(_ operation: ActivityOperation?, _ result: ActivityResult, _ reason: ActivityReason? = nil) {
+        interactionReport.outcome(operation, result, reason, diagnosticState)
+    }
     private let deviceOutputFactory: (() throws -> any LocationOutput)?
     private let observationClock: @Sendable () -> Date
     private static let recoveryKey = "deviceOutputMayNeedRecovery"
@@ -103,8 +120,10 @@ final class ProofModel: ObservableObject {
          scenarioStore: ScenarioStore? = nil,
          tripRecoveryStore: TripRecoveryStore? = nil,
          recordingsModel: JourneyRecordingsModel? = nil,
+         interactionReport: InteractionReport? = nil,
          observationClock: @escaping @Sendable () -> Date = { Date() }) {
         self.defaults = defaults
+        self.interactionReport = interactionReport ?? .shared
         self.deviceOutputFactory = deviceOutputFactory
         if let tripRecoveryStore { tripStore = tripRecoveryStore }
         else if deviceOutputFactory == nil, let directory = try? PrivateFiles.directory() {
@@ -172,14 +191,14 @@ final class ProofModel: ObservableObject {
     }
 
     func connect() async {
-        InteractionReport.shared.event(.output, .request)
-        guard !recordings.realActive else { status = "Stop and save the real recording before connecting output"; return }
-        guard !busy, !stopping, !running else { return }
+        let operation = interactionReport.begin(.output, .connect, diagnosticState)
+        guard !recordings.realActive else { status = "Stop and save the real recording before connecting output"; outcome(operation, .blocked, .recordingActive); return }
+        guard !busy, !stopping, !running else { outcome(operation, .blocked, .busy); return }
         busy = true
         defer { busy = false }
         do {
             if session != nil, isConfiguredPreview != (mode == .preview) {
-                guard !recoveryNeeded else { status = "Recover the previous device output first"; return }
+                guard !recoveryNeeded else { status = "Recover the previous device output first"; outcome(operation, .blocked, .recoveryRequired); return }
                 session = nil
                 lastSnapshotRevision = 0
                 planned = nil
@@ -187,21 +206,22 @@ final class ProofModel: ObservableObject {
             }
             if session == nil {
                 if mode == .preview {
-                    guard !recoveryNeeded else { status = "Clear the previous device output before previewing"; return }
+                    guard !recoveryNeeded else { status = "Clear the previous device output before previewing"; outcome(operation, .blocked, .recoveryRequired); return }
                     session = LocationOutputSession(output: PreviewLocationOutput(), now: observationClock)
                     lastSnapshotRevision = 0
                     isConfiguredPreview = true
                 } else {
                     guard DeviceTransport.isAvailable || deviceOutputFactory != nil else {
                         status = "This build supports preview only. Use a device-enabled build for iPhone output."
+                        outcome(operation, .blocked, .unavailable)
                         return
                     }
-                    guard pairingImported else { status = "Import this iPhone's Remote Pairing file in Setup first"; return }
+                    guard pairingImported else { status = "Import this iPhone's Remote Pairing file in Setup first"; outcome(operation, .blocked, .pairingRequired); return }
                     let device: any LocationOutput
                     if let deviceOutputFactory { device = try deviceOutputFactory() }
                     else if deviceMethod == .direct { device = try DeviceTransport(directPairingRecordURL: PrivateFiles.pairingURL()) }
                     else {
-                        guard let number = UInt16(port), number > 0 else { status = "Enter a valid Remote Pairing service port"; return }
+                        guard let number = UInt16(port), number > 0 else { status = "Enter a valid Remote Pairing service port"; outcome(operation, .blocked, .invalidInput); return }
                         device = try DeviceTransport(pairingRecordURL: PrivateFiles.pairingURL(), host: host, port: number)
                     }
                     session = LocationOutputSession(output: device, recoveryNeeded: recoveryNeeded, now: observationClock)
@@ -209,15 +229,26 @@ final class ProofModel: ObservableObject {
                     isConfiguredPreview = false
                 }
             }
-            guard let session else { return }
+            guard let session else { outcome(operation, .failed, .notReady); return }
             persistPossibleWrite()
             let snapshot = await session.connect()
             update(snapshot, from: session)
+            if self.session !== session || lastSnapshotRevision != snapshot.revision || stopping {
+                outcome(operation, .cancelled, .interrupted)
+            } else {
+                switch snapshot.state {
+                case .ready, .active: outcome(operation, .succeeded)
+                case .clearing, .restored, .awaitingRealLocation: outcome(operation, .cancelled, .interrupted)
+                case .recoveryNeeded: outcome(operation, .recoveryPending, .recoveryRequired)
+                default: outcome(operation, .failed, .transport)
+                }
+            }
             if !isConfiguredPreview && snapshot.state == .disconnected && !recoveryNeeded && self.session === session {
                 self.session = nil
                 lastSnapshotRevision = 0
             }
         } catch {
+            outcome(operation, .failed, .unavailable)
             status = "Device setup could not start. Check this iPhone’s pairing file and Apple developer services."
         }
     }
@@ -226,7 +257,10 @@ final class ProofModel: ObservableObject {
         guard !busy, !stopping, !running, !recoveryNeeded else { return }
         busy = true
         defer { busy = false }
-        if let session { update(await session.stop(), from: session) }
+        if let session {
+            update(await session.stop(), from: session)
+            finishOutputObservation()
+        }
         guard !recoveryNeeded else { connected = false; return }
         session = nil
         lastSnapshotRevision = 0
@@ -315,6 +349,7 @@ final class ProofModel: ObservableObject {
         guard let session else { return }
         let id = UUID()
         outputID = id
+        arrivalDate = nil; trackedStopIndex = nil
         livePlanRevision &+= 1
         running = true; paused = false; canPause = departure == nil
         if !isConfiguredPreview { observer?.beginOutputObservation() }
@@ -396,14 +431,17 @@ final class ProofModel: ObservableObject {
     private func endFailedOutput(_ source: LocationOutputSession, reason: String) async {
         // Called from inside the loop. Never await the loop from itself.
         guard !stopping else { return }
+        beginClearAudit(for: .recovery)
         stopping = true
         defer { stopping = false }
         recordings.markGap(reason)
         checkpointCursor(at: ProcessInfo.processInfo.systemUptime)
         resetPlayer()
-        update(await source.stop(), from: source)
+        let snapshot = await source.stop()
+        update(snapshot, from: source)
         playbackStatus = "Interrupted · " + reason
         connected = false
+        recordClearStatus(snapshot.state)
         finishOutputObservation()
     }
 
@@ -417,13 +455,17 @@ final class ProofModel: ObservableObject {
 
     private func finishOutputObservation() {
         guard !isConfiguredPreview else { return }
-        observer?.endOutputObservation()
-        if recoveryNeeded { observer?.request() }
+        observer?.finishOutputObservation(awaitingEvidence: awaitingClearEvidence)
     }
 
     private func updateItineraryStatus() {
         guard let trip = itinerary else { return }
         let name = trip.legs[trip.index].name
+        if trip.phase == .traveling { trackedStopIndex = trip.index; arrivalDate = nil }
+        else if let previous = trackedStopIndex, previous != trip.index || arrivalDate == nil {
+            arrivalDate = Date()
+            trackedStopIndex = trip.index
+        }
         let isPaused = trip.paused || trip.held
         if paused != isPaused { paused = isPaused }
         let pauseAllowed = departure == nil && (trip.phase != .arrived || isPaused)
@@ -450,10 +492,15 @@ final class ProofModel: ObservableObject {
                 } else { label = trip.walkingToDoor ? "Walking through the entrance · " + name : "Traveling to " + name }
             case .staying:
                 label = trip.legs[trip.index].stayUntilLeave ? "Staying at " + name : "At " + name + " · " + String(Int(ceil(trip.remainingStay / 60))) + " min left"
-            case .arrived: label = "Arrived at " + name
+            case .arrived: label = "Playback arrived at " + name
             }
         }
-        if playbackStatus != label { playbackStatus = label }
+        let missed = trip.phase != .traveling && !trip.arrivalPinTooFar &&
+            trip.legs[trip.index].requestedStop?.arriveByMillis.flatMap { millis in
+                arrivalDate.map { $0.timeIntervalSince1970 > Double(millis)/1000 }
+            } == true
+        let message = missed ? label + " · playback missed the arrival target" : label
+        if playbackStatus != message { playbackStatus = message }
     }
 
     @discardableResult
@@ -560,8 +607,12 @@ final class ProofModel: ObservableObject {
     }
 
     func resumeInterruptedTrip() async {
+        let operation = interactionReport.begin(.recovery, .restoreTrip, diagnosticState)
         guard let tripStore, recoverableTripName != nil, !running, !busy, !stopping, !recoveryNeeded,
-              !recordings.realActive else { return }
+              !recordings.realActive else {
+            outcome(operation, .blocked, recoveryNeeded ? .recoveryRequired : .notReady)
+            return
+        }
         let id = UUID()
         resumeID = id
         busy = true
@@ -572,16 +623,16 @@ final class ProofModel: ObservableObject {
                 try ItineraryPlayback(legs: plan.legs, restoring: cursor, at: 0)
             }.value
             busy = false
-            guard resumeID == id, !stopping, !recoveryNeeded else { return }
+            guard resumeID == id, !stopping, !recoveryNeeded else { outcome(operation, .cancelled, .interrupted); return }
             let wanted: Mode = plan.usesDevice ? .device : .preview
             if mode != wanted {
                 if connected { await resetConnection() }
-                guard resumeID == id, !stopping, !recoveryNeeded else { return }
+                guard resumeID == id, !stopping, !recoveryNeeded else { outcome(operation, .cancelled, .interrupted); return }
                 mode = wanted
                 outputModeChanged()
             }
             if !connected { await connect() }
-            guard resumeID == id, canStartOutput else { return }
+            guard resumeID == id, canStartOutput else { outcome(operation, .blocked, .notReady); return }
             try trip.restartClock(at: ProcessInfo.processInfo.systemUptime)
             itinerary = trip
             departure = plan.departure
@@ -589,15 +640,21 @@ final class ProofModel: ObservableObject {
             checkpointRevision = plan.revision
             recordings.markGap("Resumed interrupted trip")
             startOutputLoop()
+            outcome(operation, .succeeded)
         } catch {
+            outcome(operation, .failed, .storage)
             busy = false
             status = "The interrupted trip could not be restored. You can discard it and use the saved planner draft."
         }
     }
 
     func stop(preservingTrip: Bool = false) async {
-        InteractionReport.shared.event(.output, .stop)
-        guard !stopping else { return }
+        guard !stopping else {
+            let operation = interactionReport.begin(.output, .clear, diagnosticState)
+            outcome(operation, .blocked, .busy)
+            return
+        }
+        beginClearAudit(for: preservingTrip ? .recovery : .output)
         stopping = true
         resumeID = nil
         recordings.markGap("Output stopped")
@@ -613,10 +670,29 @@ final class ProofModel: ObservableObject {
         await loop?.value
         resetPlayer()
         playbackStatus = "Stopped"
-        if let snapshot = await clearing.value, let stoppingSession { update(snapshot, from: stoppingSession) }
+        let snapshot = await clearing.value
+        if let snapshot, let stoppingSession { update(snapshot, from: stoppingSession) }
         else { status = recoveryNeeded ? "Connect to clear the previous device output" : "Stopped" }
         connected = false
+        recordClearStatus(snapshot?.state)
         finishOutputObservation()
+    }
+
+    private func beginClearAudit(for category: ActivityCategory) {
+        outcome(clearAudit, .cancelled, .interrupted)
+        clearAudit = interactionReport.begin(category, .clear, diagnosticState)
+    }
+
+    private func recordClearStatus(_ state: LocationOutputState?) {
+        switch state {
+        case .awaitingRealLocation:
+            outcome(clearAudit, .awaitingObservation)
+            return
+        case .disconnected, .restored: outcome(clearAudit, .succeeded)
+        case nil: outcome(clearAudit, .blocked, recoveryNeeded ? .recoveryRequired : .notReady)
+        default: outcome(clearAudit, .failed, .transport)
+        }
+        clearAudit = nil
     }
 
     func backgrounded() async {
@@ -637,6 +713,9 @@ final class ProofModel: ObservableObject {
     private func update(_ snapshot: LocationOutputSnapshot, from source: LocationOutputSession) {
         guard source === session, snapshot.revision > lastSnapshotRevision else { return }
         lastSnapshotRevision = snapshot.revision
+        awaitingClearEvidence = snapshot.state == .awaitingRealLocation
+        if !awaitingClearEvidence { observer?.finishRecoveryObservation() }
+        let wasRecovering = recoveryNeeded
         if status != snapshot.message { status = snapshot.message }
         if planned != snapshot.plannedCoordinate { planned = snapshot.plannedCoordinate }
         if sent != snapshot.sentCoordinate { sent = snapshot.sentCoordinate }
@@ -648,6 +727,10 @@ final class ProofModel: ObservableObject {
         else if (snapshot.state == .disconnected || snapshot.state == .restored) && connected { connected = false }
         if !isConfiguredPreview, defaults.bool(forKey: Self.recoveryKey) != snapshot.recoveryNeeded {
             defaults.set(snapshot.recoveryNeeded, forKey: Self.recoveryKey)
+        }
+        if wasRecovering && snapshot.state == .restored {
+            if clearAudit != nil { recordClearStatus(.restored) }
+            else { interactionReport.event(.recovery, .succeeded, state: diagnosticState) }
         }
     }
 
@@ -663,28 +746,56 @@ final class ProofModel: ObservableObject {
 
     @discardableResult
     func reviseSaved(at index: Int, expected: SavedScenario, replacement: SavedScenario?) async -> Bool {
-        guard !libraryBusy, let store else { status = "Saved library is busy or unavailable"; return false }
+        let operation = interactionReport.begin(.saved, replacement == nil ? .deleteSaved : .updateSaved, diagnosticState)
+        guard !libraryBusy, let store else { status = "Saved library is busy or unavailable"; outcome(operation, .blocked, libraryBusy ? .busy : .storage); return false }
         libraryBusy = true
         libraryRevision &+= 1
         defer { libraryBusy = false }
         do {
             saved = try await store.revise(at: index, expected: expected, replacement: replacement)
+            canUndoLibrary = (try? await store.canUndo()) == true
             status = replacement == nil ? "Item deleted" : "Saved changes"
+            outcome(operation, .succeeded)
             return true
         } catch {
+            outcome(operation, .failed, error is SavedLibraryError ? .duplicateName : (error is BackupError ? .invalidInput : .storage))
             status = error.localizedDescription
             return false
         }
     }
 
     @discardableResult func saveScenario(_ item: SavedScenario) async -> Bool {
-        InteractionReport.shared.event(.saved, .save)
-        guard !libraryBusy, let store else { status = "Local storage is busy or unavailable"; return false }
+        let operation = interactionReport.begin(.saved, .saveCopy, diagnosticState)
+        guard !libraryBusy, let store else { status = "Local storage is busy or unavailable"; outcome(operation, .blocked, libraryBusy ? .busy : .storage); return false }
         libraryBusy = true; libraryRevision &+= 1
         defer { libraryBusy = false }
-        do { saved = try await store.append(item, requireUniqueName: true); status = "Saved " + item.name; return true }
-        catch let error as SavedLibraryError { status = error.localizedDescription; return false }
-        catch { status = "Could not save " + item.name; return false }
+        do {
+            saved = try await store.append(item, requireUniqueName: true)
+            canUndoLibrary = (try? await store.canUndo()) == true
+            status = "Saved " + item.name
+            outcome(operation, .succeeded)
+            return true
+        } catch let error as SavedLibraryError {
+            outcome(operation, .blocked, .duplicateName); status = error.localizedDescription; return false
+        } catch {
+            outcome(operation, .failed, error is BackupError ? .invalidInput : .storage); status = "Could not save " + item.name; return false
+        }
+    }
+
+    func undoLibrary() async {
+        guard !libraryBusy, let store else { return }
+        let operation = interactionReport.begin(.saved, .updateSaved, diagnosticState)
+        libraryBusy = true; libraryRevision &+= 1
+        defer { libraryBusy = false }
+        do {
+            saved = try await store.undo(expected: saved)
+            canUndoLibrary = false; status = "Last library change undone"
+            outcome(operation, .succeeded)
+        } catch {
+            await reloadSaved()
+            status = error.localizedDescription
+            outcome(operation, .failed, .storage)
+        }
     }
 
     func savePoint() async {
@@ -709,8 +820,8 @@ final class ProofModel: ObservableObject {
     }
 
     func importBackup(from url: URL) async {
-        InteractionReport.shared.event(.backup, .request)
-        guard !libraryBusy, let store else { status = "Local storage is busy or unavailable"; return }
+        let operation = interactionReport.begin(.backup, .importBackup, diagnosticState)
+        guard !libraryBusy, let store else { status = "Local storage is busy or unavailable"; outcome(operation, .blocked, libraryBusy ? .busy : .storage); return }
         libraryBusy = true
         libraryRevision &+= 1
         defer { libraryBusy = false }
@@ -722,13 +833,23 @@ final class ProofModel: ObservableObject {
             let file = try FileHandle(forReadingFrom: url)
             defer { try? file.close() }
             saved = try await store.importBackup(file.read(upToCount: 2 * 1024 * 1024 + 1) ?? Data())
+            canUndoLibrary = (try? await store.canUndo()) == true
             status = "Backup imported; no playback started"
-        } catch { status = "Invalid or unreadable backup. The previous saved library is unchanged." }
+            outcome(operation, .succeeded)
+        } catch {
+            outcome(operation, .failed, error is BackupError ? .invalidBackup : .storage)
+            status = "Invalid or unreadable backup. The previous saved library is unchanged."
+        }
     }
 
     func exportBackup() async -> Data? {
-        do { return try await store?.exportBackup() }
-        catch { status = "Unable to export saved plans"; return nil }
+        let operation = interactionReport.begin(.backup, .exportBackup, diagnosticState)
+        guard let store else { outcome(operation, .blocked, .storage); return nil }
+        do {
+            let data = try await store.exportBackup()
+            outcome(operation, .succeeded)
+            return data
+        } catch { outcome(operation, .failed, .storage); status = "Unable to export saved plans"; return nil }
     }
 
     func importPairing(from url: URL) {
@@ -740,6 +861,8 @@ final class ProofModel: ObservableObject {
 
     func setupChanged() {
         guard canEditDeviceSetup else { return }
+        awaitingClearEvidence = false
+        observer?.finishRecoveryObservation()
         // Retain the durable recovery marker. A replacement session may connect only for clear.
         defaults.set(deviceMethod.rawValue, forKey: "deviceConnectionMethod")
         if deviceMethod == .tunnel {
@@ -764,7 +887,8 @@ final class ProofModel: ObservableObject {
         let revision = libraryRevision
         do {
             let items = try await store?.load() ?? []
-            if revision == libraryRevision { saved = items }
+            let undoAvailable = (try? await store?.canUndo()) == true
+            if revision == libraryRevision { saved = items; canUndoLibrary = undoAvailable }
         } catch {
             if revision == libraryRevision { status = "Saved library cannot be read. It has been preserved; import a valid backup to replace it." }
         }

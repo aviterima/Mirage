@@ -19,6 +19,7 @@ struct SavedStopPlannerView: View {
     @State private var naming = false
     @State private var name = ""
     @State private var showHiking = false
+    @State private var showSchedule = false
     @State private var mapOnly = false
     @State private var liveControlsExpanded = false
     @State private var applying = false
@@ -35,9 +36,10 @@ struct SavedStopPlannerView: View {
 
     @State private var notice: String?
     @State private var confirmKind: ScenarioKind?
-    @State private var liveAction: LiveEdit?
+    @State private var continuation: ContinuationPlacement?
+    @State private var pendingJoin: ContinuationSource?
+    @State private var joinRevision = 0
 
-    enum LiveEdit { case append, replace }
     var body: some View {
         Group {
             if model.running { liveLayout }
@@ -60,6 +62,9 @@ struct SavedStopPlannerView: View {
                 onSelect: { choose($0, for: field) },
                 onPin: { planner.picking = nil; pinFor = field; mapOnly = true; liveControlsExpanded = false },
                 onLocation: { planner.picking = nil; requestLocation(for: field) })
+        }
+        .sheet(isPresented: $showSchedule) {
+            TripForecastView(planner: planner, model: model, live: model.running)
         }
         .sheet(item: $orderProposal) { proposal in
             NavigationStack {
@@ -87,6 +92,9 @@ struct SavedStopPlannerView: View {
                     }
                 }
             }
+        }
+        .sheet(item: $continuation) { placement in
+            PlannerContinuationSheet(model: model, planner: planner, lastReal: lastReal, placement: placement)
         }
         .sheet(item: $upcomingEdit) { snapshot in
             PlannerUpcomingStops(planner: planner, model: model, snapshot: snapshot)
@@ -123,6 +131,12 @@ struct SavedStopPlannerView: View {
             }
             Button("Cancel", role: .cancel) {}
         }
+        .confirmationDialog("Connect these routes?", isPresented: Binding(
+            get: { pendingJoin != nil }, set: { if !$0 { pendingJoin = nil } }), presenting: pendingJoin) { source in
+            Button("Connect to " + source.originName) { applyJoin(source, connect: true) }
+            Button("Route directly to first destination") { applyJoin(source, connect: false) }
+            Button("Cancel", role: .cancel) {}
+        } message: { source in Text("The current plan ends away from " + source.originName + ". Choose how to reach the saved route.") }
         .confirmationDialog("Start a new plan?", isPresented: $confirmReset) {
             Button("Clear this draft", role: .destructive) { clearDraft() }
             Button("Keep editing", role: .cancel) {}
@@ -215,7 +229,7 @@ struct SavedStopPlannerView: View {
                 HStack {
                     Text("Tap the map to place " + fieldName(field).lowercased() + ".")
                     Spacer()
-                    Button("Cancel") { pinFor = nil; liveAction = nil }
+                    Button("Cancel") { pinFor = nil }
                 }.font(.callout)
             }
             Text(model.playbackStatus).font(.headline).lineLimit(dynamicType.isAccessibilitySize ? 1 : 2)
@@ -396,6 +410,10 @@ struct SavedStopPlannerView: View {
                     .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 Button(item.name) { beginPicker(.replace(item.id)) }.font(.headline).multilineTextAlignment(.leading)
                 if !item.address.isEmpty { Text(item.address).font(.caption).foregroundStyle(.secondary) }
+                if let deadline = item.stop.arriveByMillis, index > 0 || planner.needsRealStart {
+                    Text("Arrive by " + Date(timeIntervalSince1970: Double(deadline)/1000).formatted(date: .abbreviated, time: .shortened))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 if index > 0 {
                     Text("\(item.stop.mode.plannerTitle) · \(item.stop.stayUntilLeave ? "Stay until I leave" : "\(item.dwellMinutes) min stay")")
                         .font(.caption).foregroundStyle(.secondary)
@@ -426,12 +444,13 @@ struct SavedStopPlannerView: View {
                 if planner.preparing { ProgressView("Calculating route…") }
                 else { Label(planner.archives.isEmpty ? "Calculate route" : "Show route on map", systemImage: "map") }
             }.disabled(applying || planner.preparing)
-            if !planner.archives.isEmpty {
+            if !planner.archives.isEmpty, let seconds = planner.forecast().totalTravel {
                 let meters = planner.archives.reduce(0) { $0 + $1.distance }
-                let seconds = planner.archives.reduce(0) { $0 + $1.seconds }
                 Text("\(Measurement(value: meters / 1000, unit: UnitLength.kilometers).formatted(.measurement(width: .abbreviated))) · \(Int(ceil(seconds / 60))) min travel")
                     .font(.subheadline)
             }
+            Button { showSchedule = true } label: { Label("Trip schedule", systemImage: "calendar.badge.clock") }
+                .accessibilityIdentifier("show-trip-schedule")
         }
         if let pendingFix { Text("Waiting for \(fieldName(pendingFix).lowercased()) location…").font(.caption) }
         HStack {
@@ -470,6 +489,8 @@ struct SavedStopPlannerView: View {
                 if model.canLeaveStop { Button("Leave stop") { model.leaveStop() } }
             }.buttonStyle(.bordered)
             if model.isPlayingItinerary {
+                Button { showSchedule = true } label: { Label("Remaining schedule", systemImage: "calendar.badge.clock") }
+                    .accessibilityIdentifier("show-live-schedule")
                 if model.canTuneDrive {
                     DisclosureGroup("Driving pace") {
                         Toggle("Use route estimate", isOn: Binding(get: { model.usesDriveEstimate }, set: model.useDriveEstimate))
@@ -493,8 +514,8 @@ struct SavedStopPlannerView: View {
                     ForEach([1.0,2,5,10,25,50,100], id: \.self) { scale in Text("\(scale.formatted())×").tag(scale) }
                 }
                 liveButtonLayout {
-                    Button("Add after trip") { beginPicker(.next, live: .append) }
-                    Button("Reroute from here") { beginPicker(.next, live: .replace) }
+                    Button("Add after trip") { continuation = .end }
+                    Button("Reroute from here") { continuation = .now }
                     if model.canUndoItineraryEdit { Button("Undo edit") { model.undoItineraryEdit() } }
                 }.disabled(applying || !model.canEditLiveItinerary)
                 if model.canLeaveStop {
@@ -524,20 +545,39 @@ struct SavedStopPlannerView: View {
     }
 
     private func loadSelection() {
-        guard let item = model.plannerSelection else { return }
-        invalidatePending()
+        guard let selection = model.plannerSelection else { return }
+        model.plannerSelection = nil; invalidatePending(); mapOnly = false; notice = nil
+        let item = selection.item
         let recent = observer.lastReal.flatMap { abs($0.timestamp.timeIntervalSinceNow) <= 30 || model.running ? Coordinate(lat: $0.coordinate.latitude, lng: $0.coordinate.longitude) : nil }
-        planner.load(item, real: recent); model.plannerSelection = nil; mapOnly = false; notice = nil
+        do {
+            switch selection.action {
+            case .open: planner.load(item, real: recent)
+            case .useStart, .useDestination: try planner.useEndpoint(item, asStart: selection.action == .useStart)
+            case .compose:
+                guard let block = ContinuationSource(saved: item, activeMode: planner.mode) else { throw PlannerIssue.incomplete }
+                if let current = planner.stops.last?.point, let fixed = block.fixedOrigin, current.plannerMeters(to: fixed) > 5 {
+                    joinRevision = planner.revision; pendingJoin = block
+                } else { try planner.compose(block, connect: true, real: recent) }
+            }
+        } catch { notice = error.localizedDescription }
+    }
+
+    private func applyJoin(_ source: ContinuationSource, connect: Bool) {
+        pendingJoin = nil
+        do {
+            guard planner.revision == joinRevision else { throw PlannerIssue.edited }
+            try planner.compose(source, connect: connect, real: nil)
+        } catch { notice = error.localizedDescription }
     }
 
     private func clearDraft() {
-        invalidatePending(); pinFor = nil; liveAction = nil; notice = nil; planner.clear(); mapOnly = false; camera = .automatic
+        invalidatePending(); pinFor = nil; notice = nil; planner.clear(); mapOnly = false; camera = .automatic
     }
 
     private func invalidatePending() { pendingFix = nil; requestID = UUID() }
 
-    private func beginPicker(_ field: PlannerField, live: LiveEdit? = nil) {
-        liveAction = live; invalidatePending(); pinFor = nil; notice = nil; planner.startPicker(field)
+    private func beginPicker(_ field: PlannerField) {
+        invalidatePending(); pinFor = nil; notice = nil; planner.startPicker(field)
     }
 
     private func choose(_ item: StopChoice, for field: PlannerField) {
@@ -546,10 +586,7 @@ struct SavedStopPlannerView: View {
         if field == .next && !choice.stop.ownRoutingPreferences {
             choice.stop.mode = planner.mode; choice.stop.avgMph = planner.mode.plannerSpeed
         }
-        if let action = liveAction, model.isPlayingItinerary {
-            planner.picking = nil; liveAction = nil
-            Task { await liveEdit(action, choice: choice) }
-        } else { liveAction = nil; planner.select(choice, for: field); notice = nil }
+        planner.select(choice, for: field); notice = nil
     }
 
     private func requestLocation(for field: PlannerField) {
@@ -629,21 +666,4 @@ struct SavedStopPlannerView: View {
         } catch { notice = error.localizedDescription }
     }
 
-    private func liveEdit(_ action: LiveEdit, choice: StopChoice) async {
-        guard !applying, model.canEditLiveItinerary, let session = model.liveItineraryID else { return }
-        if action == .replace && !model.paused { model.pauseOrResume() }
-        let origin = action == .append ? model.endOfItinerary : model.liveCoordinate
-        guard let origin else { notice = "No active route position is available."; return }
-        applying = true; defer { applying = false }
-        do {
-            let legs = try await planner.liveLegs(from: origin, stops: [choice])
-            guard model.canEditLiveItinerary, session == model.liveItineraryID,
-                  origin == (action == .append ? model.endOfItinerary : model.liveCoordinate) else {
-                notice = "The active route changed. Choose the destination again."; return
-            }
-            if action == .append { model.appendItinerary(legs) }
-            else { model.replaceItinerary(legs) }
-            notice = model.status
-        } catch { notice = error.localizedDescription }
-    }
 }
