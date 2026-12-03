@@ -60,7 +60,7 @@ jobs:
         run: >-
           python3 ios/scripts/verify-engineering-bundle.py
           ios/DerivedData/Build/Products/Debug-iphonesimulator/Mirage.app
-          iPhoneSimulator ios/build/simulator-bundle-identity.json --version 0.3.0 --build 3
+          iPhoneSimulator ios/build/simulator-bundle-identity.json --version 0.3.0 --build 4
       - name: Select requested iPhone simulator
         run: |
           xcrun simctl list devices available -j > ios/build/available-simulators.json
@@ -121,7 +121,7 @@ jobs:
         run: >-
           python3 ios/scripts/verify-engineering-bundle.py
           ios/build/DeviceDerivedData/Build/Products/Debug-iphoneos/Mirage.app
-          iPhoneOS ios/build/device-bundle-identity.json --version 0.3.0 --build 3
+          iPhoneOS ios/build/device-bundle-identity.json --version 0.3.0 --build 4
       - uses: actions/upload-artifact@v4
         if: always()
         with:

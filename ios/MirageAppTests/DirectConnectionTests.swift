@@ -46,16 +46,20 @@ final class DirectConnectionTests: XCTestCase {
         }
     }
 
-    func testPairingRejectionStopsImmediatelyAndPreservesTheError() async throws {
+    func testPairingAndDeveloperServiceErrorsStopImmediatelyAndPreserveTheirReason() async throws {
         let addresses = try candidates(3)
-        var visited: [PhoneServiceEndpoint] = []
-        do {
-            try await DeviceTransport.connectDirect(to: addresses) { address in
-                visited.append(address)
-                throw DeviceTransportError.pairingRejected
+        let errors: [DeviceTransportError] = [.pairingUnavailable, .invalidPairing, .pairingRejected, .developerServiceUnavailable]
+        for terminal in errors {
+            var visited: [PhoneServiceEndpoint] = []
+            do {
+                try await DeviceTransport.connectDirect(to: addresses) { address in
+                    visited.append(address)
+                    throw terminal
+                }
+                XCTFail("A pairing or developer service failure must stop the connection attempt.")
+            } catch let problem as DeviceTransportError {
+                XCTAssertEqual(problem.localizedDescription, terminal.localizedDescription)
             }
-            XCTFail("Rejected pairing must stop the connection attempt.")
-        } catch DeviceTransportError.pairingRejected {
             XCTAssertEqual(visited, [addresses[0]])
         }
     }
