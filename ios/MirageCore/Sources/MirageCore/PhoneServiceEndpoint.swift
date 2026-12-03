@@ -19,7 +19,7 @@ public struct PhoneServiceAddress: Hashable, Sendable {
 
     public var isLinkLocalIPv6: Bool { Self.linkLocal(bytes) }
 
-    fileprivate enum Family: Int { case ipv4, ipv6, scopedIPv6 }
+    fileprivate enum Family: CaseIterable, Hashable { case ipv4, ipv6, scopedIPv6 }
     fileprivate var family: Family {
         if bytes.count == 4 { return .ipv4 }
         return isLinkLocalIPv6 ? .scopedIPv6 : .ipv6
@@ -70,15 +70,21 @@ public struct PhoneServiceEndpoint: Hashable, Sendable {
         }
         guard !local.isEmpty else { throw DiscoveryError.missing }
         guard Set(local.map(\.port)).count == 1 else { throw DiscoveryError.ambiguous }
-        // IPv4 first, then unscoped IPv6, then properly scoped link-local IPv6.
-        let ordered = local.sorted {
-            let lhs = $0.address, rhs = $1.address
-            if lhs.family != rhs.family { return lhs.family.rawValue < rhs.family.rawValue }
-            if lhs.bytes != rhs.bytes { return lhs.bytes.lexicographicallyPrecedes(rhs.bytes) }
-            return lhs.scope < rhs.scope
+        let byFamily = Dictionary(grouping: local, by: \.address.family)
+        let groups = PhoneServiceAddress.Family.allCases.map { family in
+            (byFamily[family] ?? []).sorted {
+                let lhs = $0.address, rhs = $1.address
+                if lhs.bytes != rhs.bytes { return lhs.bytes.lexicographicallyPrecedes(rhs.bytes) }
+                return lhs.scope < rhs.scope
+            }
         }
-        // Attempt one local address per family/zone class, all for the same advertised port.
-        var families: Set<PhoneServiceAddress.Family> = []
-        return ordered.filter { families.insert($0.address.family).inserted }
+        // Give each family a first attempt before trying its remaining addresses.
+        var candidates: [Self] = []
+        for index in 0..<(groups.map(\.count).max() ?? 0) {
+            for group in groups where index < group.count {
+                candidates.append(group[index])
+            }
+        }
+        return candidates
     }
 }

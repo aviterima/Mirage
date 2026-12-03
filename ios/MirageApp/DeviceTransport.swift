@@ -53,22 +53,46 @@ final class DeviceTransport: LocationOutput, @unchecked Sendable {
         }
         do {
             let candidates = try await PhoneServiceDiscovery.resolve()
-            for candidate in candidates {
-                try Task.checkCancellation()
+            try await Self.connectDirect(to: candidates) { candidate in
                 let endpoint = Endpoint(host: candidate.address.numericHost, port: candidate.port, localScope: candidate.address.scope)
-                do { try await establish(endpoint); return }
-                catch DeviceTransportError.connectionFailed { continue }
-                catch DeviceTransportError.timedOut { continue }
+                try await self.establish(endpoint)
             }
-            throw LocationConnectionUnavailable("The paired developer service did not accept a direct connection on this iPhone.")
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            throw LocationConnectionUnavailable(error.localizedDescription + " Check Wi-Fi and Mirage’s Local Network permission, then retry. Standalone playback needs this direct connection.")
+            throw LocationConnectionUnavailable(error.localizedDescription)
         }
         #else
         throw DeviceTransportError.notBuilt
         #endif
+    }
+
+    static func connectDirect(to candidates: [PhoneServiceEndpoint],
+                              using attempt: (PhoneServiceEndpoint) async throws -> Void) async throws {
+        guard !candidates.isEmpty else { throw PhoneServiceEndpoint.DiscoveryError.missing }
+        // The selector orders one address from each family first. Limit the number
+        // of serial native attempts when an interface has many temporary addresses.
+        let addresses = candidates.prefix(6)
+        var timeouts = 0
+        for candidate in addresses {
+            try Task.checkCancellation()
+            do {
+                try await attempt(candidate)
+                return
+            } catch DeviceTransportError.timedOut {
+                timeouts += 1
+            } catch DeviceTransportError.connectionFailed {
+                continue
+            }
+        }
+        try Task.checkCancellation()
+        let reason: String
+        switch timeouts {
+        case 0: reason = "The developer service connection failed."
+        case addresses.count: reason = "The developer service connection timed out."
+        default: reason = "Some connection attempts timed out and the others failed."
+        }
+        throw LocationConnectionUnavailable("Mirage found this iPhone on the local network. \(reason) Local addresses tried: \(addresses.count) of \(candidates.count). Standalone output is unavailable.")
     }
 
     #if MIRAGE_DEVICE_BRIDGE

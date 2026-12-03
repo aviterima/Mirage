@@ -44,6 +44,28 @@ final class PhoneServiceEndpointTests: XCTestCase {
         XCTAssertNil(PhoneServiceAddress(bytes: Array(repeating: 0, count: 10) + [255,255,192,0,2,1]))
     }
 
+    func testSameFamilyFallbacksAreRetainedOnceAndMustBelongToPhone() throws {
+        let second = PhoneServiceAddress(bytes: [192, 0, 2, 7])!
+        let neighbor = PhoneServiceAddress(bytes: [192, 0, 2, 8])!
+        let advertisements = [second, neighbor, v4, second, v4].map {
+            PhoneServiceEndpoint(address: $0, port: 54000)
+        }
+        let selected = try PhoneServiceEndpoint.select(advertised: advertisements, interfaces: [second, v4])
+        XCTAssertEqual(selected.map(\.address), [v4, second])
+    }
+
+    func testFallbacksRotateAcrossFamiliesAndPreserveLinkLocalZones() throws {
+        let secondIPv4 = PhoneServiceAddress(bytes: [192, 0, 2, 2])!
+        let thirdIPv4 = PhoneServiceAddress(bytes: [192, 0, 2, 3])!
+        let global = PhoneServiceAddress(bytes: [0x20, 1] + Array(repeating: 0, count: 13) + [1])!
+        let firstZone = PhoneServiceAddress(bytes: v6, scope: 4)!
+        let secondZone = PhoneServiceAddress(bytes: v6, scope: 9)!
+        let addresses = [thirdIPv4, secondZone, global, secondIPv4, firstZone, v4]
+        let advertisements = addresses.map { PhoneServiceEndpoint(address: $0, port: 54000) }
+        let selected = try PhoneServiceEndpoint.select(advertised: advertisements, interfaces: Set(addresses))
+        XCTAssertEqual(selected.map(\.address), [v4, global, firstZone, secondIPv4, secondZone, thirdIPv4])
+    }
+
     func testFreshDiscoveryFailureDoesNotInventARecoveryButOldEffectIsKept() async {
         struct Unavailable: LocationOutput {
             let capabilities = LocationOutputCapabilities(name: "Fixture", mode: .device)
