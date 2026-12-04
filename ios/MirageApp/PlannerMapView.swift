@@ -17,6 +17,12 @@ struct SavedStopPlannerView: View {
     @State private var visibleMapCenter: CLLocationCoordinate2D?
     @State private var pinFor: PlannerField?
     @State private var pinNotice: String?
+    private struct PendingPinMove {
+        let stopID: String
+        let revision: Int
+        let point: Coordinate
+    }
+    @State private var pendingPinMove: PendingPinMove?
     @State private var editing: StopChoice?
     @State private var confirmReset = false
     @State private var naming = false
@@ -54,6 +60,7 @@ struct SavedStopPlannerView: View {
         .onDisappear { planner.flushDraft() }
         .onChange(of: model.running) { _, _ in
             if pinFor != nil { endPin() }
+            pendingPinMove = nil
             liveControlsExpanded = false
         }
         .onChange(of: scenePhase) { _, phase in if phase != .active { planner.flushDraft() } }
@@ -62,7 +69,10 @@ struct SavedStopPlannerView: View {
             guard let pendingFix, planner.revision == fixRevision, let fix = observer.lastReal, abs(fix.timestamp.timeIntervalSinceNow) < 30 else { return }
             useFix(fix, for: pendingFix)
         }
-        .onChange(of: planner.revision) { _, _ in camera = .automatic }
+        .onChange(of: planner.revision) { _, _ in
+            pendingPinMove = nil
+            camera = .automatic
+        }
     }
 
     private var plannerScreen: some View {
@@ -156,6 +166,15 @@ struct SavedStopPlannerView: View {
 
     private var draftConfirmations: some View {
         savedItemConfirmations
+        .confirmationDialog("Move pin here?", isPresented: Binding(
+            get: { pendingPinMove != nil }, set: { if !$0 { pendingPinMove = nil } }),
+            titleVisibility: .visible, presenting: pendingPinMove) { move in
+            Button("Move pin here") {
+                guard planner.revision == move.revision, mapTapField == .replace(move.stopID), pinFor == nil else { return }
+                placeMapPin(move.point, for: .replace(move.stopID))
+            }
+            Button("Cancel", role: .cancel) {}
+        }
         .confirmationDialog("Start a new plan?", isPresented: $confirmReset) {
             Button("Clear this draft", role: .destructive) { clearDraft() }
             Button("Keep editing", role: .cancel) {}
@@ -307,7 +326,9 @@ struct SavedStopPlannerView: View {
         guard !model.running, !applying, !planner.preparing else { return nil }
         switch planner.kind {
         case .place:
-            return planner.stops.isEmpty ? .start : nil
+            if planner.stops.isEmpty { return .start }
+            guard planner.stops.count == 1, let existing = planner.stops.first else { return nil }
+            return .replace(existing.id)
         case .route:
             if planner.stops.isEmpty || planner.needsRealStart { return .start }
             return planner.stops.count == 1 ? .next : nil
@@ -419,7 +440,24 @@ struct SavedStopPlannerView: View {
             return
         }
         let point = Coordinate(lat: location.latitude, lng: location.longitude)
-        choose(StopChoice(name: "Map pin", address: String(format: "%.5f, %.5f", point.lat, point.lng), point: point), for: field)
+        if pinFor == nil, case .replace(let id) = field {
+            pendingPinMove = PendingPinMove(stopID: id, revision: planner.revision, point: point)
+            return
+        }
+        placeMapPin(point, for: field)
+    }
+
+    private func placeMapPin(_ point: Coordinate, for field: PlannerField) {
+        let address = String(format: "%.5f, %.5f", point.lat, point.lng)
+        var pin = StopChoice(name: "Map pin", address: address, point: point)
+        if case .replace(let id) = field, planner.kind == .place,
+           let existing = planner.stops.first, existing.id == id {
+            pin.stop.name = existing.name
+            pin.stop.dwellMinutes = existing.dwellMinutes
+            pin.stop.stayUntilLeave = existing.stop.stayUntilLeave
+            pin.stop.arrivalActivity = existing.stop.arrivalActivity
+        }
+        choose(pin, for: field)
         endPin()
     }
 
@@ -447,6 +485,10 @@ struct SavedStopPlannerView: View {
         }
         ForEach(Array(planner.stops.enumerated()), id: \.element.id) { index, item in
             stopRow(item, index: index)
+        }
+        if planner.kind == .place, planner.stops.count == 1, let place = planner.stops.first {
+            Button { beginPin(.replace(place.id)) } label: { Label("Move pin", systemImage: "mappin.and.ellipse") }
+                .buttonStyle(.bordered).accessibilityIdentifier("move-place-pin")
         }
         if planner.kind != .place && !planner.stops.isEmpty && !planner.needsRealStart &&
             (planner.kind == .itinerary || planner.stops.count == 1) {

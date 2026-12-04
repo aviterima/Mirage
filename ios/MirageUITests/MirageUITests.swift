@@ -81,7 +81,7 @@ final class MirageUITests: XCTestCase {
         capture(app, name: "Saved place reopened on map before playback")
     }
 
-    func testTappingEmptyPlaceMapSetsTheDraftWithoutStartingPlayback() {
+    func testPlaceMapTapSetsTheDraftAndConfirmsMovesWithoutStartingPlayback() {
         let app = openEmptyPlan("Place")
         let map = app.maps.firstMatch
         XCTAssertTrue(map.waitForExistence(timeout: 5))
@@ -89,6 +89,28 @@ final class MirageUITests: XCTestCase {
 
         XCTAssertTrue(app.buttons["Start new"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["choose-start"].exists)
+        XCTAssertTrue(app.buttons["move-place-pin"].exists)
+        XCTAssertTrue(app.buttons["start-plan"].isEnabled)
+        let coordinates = app.staticTexts.matching(NSPredicate(
+            format: "label MATCHES %@", "-?[0-9]+[.,][0-9]{5}, -?[0-9]+[.,][0-9]{5}"
+        )).firstMatch
+        XCTAssertTrue(coordinates.waitForExistence(timeout: 5))
+        let original = coordinates.label
+
+        let newSpot = map.coordinate(withNormalizedOffset: CGVector(dx: 0.73, dy: 0.34))
+        let confirm = app.buttons["Move pin here"]
+        newSpot.tap()
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        app.buttons["Cancel"].tap()
+        XCTAssertEqual(coordinates.label, original)
+
+        newSpot.tap()
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        confirm.tap()
+        let moved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label != %@", original),
+                                              object: coordinates)
+        XCTAssertEqual(XCTWaiter.wait(for: [moved], timeout: 5), .completed)
+        XCTAssertTrue(coordinates.exists)
         XCTAssertTrue(app.buttons["start-plan"].isEnabled)
         XCTAssertFalse(app.buttons["Stop"].exists)
     }
