@@ -81,6 +81,45 @@ final class MirageUITests: XCTestCase {
         capture(app, name: "Saved place reopened on map before playback")
     }
 
+    func testTappingEmptyPlaceMapSetsTheDraftWithoutStartingPlayback() {
+        let app = openEmptyPlan("Place")
+        let map = app.maps.firstMatch
+        XCTAssertTrue(map.waitForExistence(timeout: 5))
+        map.coordinate(withNormalizedOffset: CGVector(dx: 0.36, dy: 0.52)).tap()
+
+        XCTAssertTrue(app.buttons["Start new"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["choose-start"].exists)
+        XCTAssertTrue(app.buttons["start-plan"].isEnabled)
+        XCTAssertFalse(app.buttons["Stop"].exists)
+    }
+
+    func testRoutePinsSupportMapTapCancelAndMapCenter() {
+        let app = openEmptyPlan("Route")
+        let map = app.maps.firstMatch
+        app.buttons["pin-start"].tap()
+        XCTAssertTrue(app.buttons["cancel-map-pin"].waitForExistence(timeout: 5))
+        map.coordinate(withNormalizedOffset: CGVector(dx: 0.34, dy: 0.46)).tap()
+
+        let destinationPin = app.buttons["pin-next"]
+        XCTAssertTrue(destinationPin.waitForExistence(timeout: 5))
+        show(destinationPin, in: app)
+        destinationPin.tap()
+        app.buttons["cancel-map-pin"].tap()
+        XCTAssertTrue(destinationPin.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["choose-start"].exists)
+        XCTAssertFalse(app.buttons["start-plan"].isEnabled)
+
+        show(destinationPin, in: app)
+        destinationPin.tap()
+        let useCenter = app.buttons["use-map-center"]
+        XCTAssertTrue(useCenter.waitForExistence(timeout: 5))
+        map.swipeLeft()
+        useCenter.tap()
+        XCTAssertTrue(app.buttons["show-trip-schedule"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["start-plan"].isEnabled)
+        XCTAssertFalse(app.buttons["Stop"].exists)
+    }
+
     func testPortraitLiveMapHas75PercentClearHeightAndPersistentControlsDuringOfflineFlight() throws {
         XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
@@ -168,6 +207,24 @@ final class MirageUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Preview stopped. No device output was changed."].waitForExistence(timeout: 5))
         for _ in 0..<8 where !zoom.isHittable { app.swipeUp() }
         XCTAssertFalse(zoom.isEnabled)
+    }
+
+    private func openEmptyPlan(_ kind: String) -> XCUIApplication {
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launch()
+        let picker = app.segmentedControls["plan-kind"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        let reset = app.buttons["Start new"]
+        if reset.exists {
+            show(reset, in: app)
+            reset.tap()
+            app.buttons["Clear this draft"].tap()
+        }
+        for _ in 0..<4 where !picker.isHittable { app.swipeDown() }
+        picker.buttons[kind].tap()
+        XCTAssertTrue(app.buttons["choose-start"].waitForExistence(timeout: 5))
+        return app
     }
 
     private func openDiagnostics(_ app: XCUIApplication) {

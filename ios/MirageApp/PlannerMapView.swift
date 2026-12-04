@@ -13,7 +13,10 @@ struct SavedStopPlannerView: View {
 
     @StateObject private var planner = SavedStopPlanner()
     @State private var camera: MapCameraPosition = .automatic
+    @Namespace private var mapSpace
+    @State private var visibleMapCenter: CLLocationCoordinate2D?
     @State private var pinFor: PlannerField?
+    @State private var pinNotice: String?
     @State private var editing: StopChoice?
     @State private var confirmReset = false
     @State private var naming = false
@@ -49,7 +52,10 @@ struct SavedStopPlannerView: View {
             loadSelection()
         }
         .onDisappear { planner.flushDraft() }
-        .onChange(of: model.running) { _, _ in liveControlsExpanded = false }
+        .onChange(of: model.running) { _, _ in
+            if pinFor != nil { endPin() }
+            liveControlsExpanded = false
+        }
         .onChange(of: scenePhase) { _, phase in if phase != .active { planner.flushDraft() } }
         .onChange(of: model.plannerSelection) { _, _ in loadSelection() }
         .onChange(of: observer.lastReal?.timestamp) { _, _ in
@@ -68,7 +74,7 @@ struct SavedStopPlannerView: View {
         .navigationTitle("Mirage").navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                if !model.running {
+                if !model.running && pinFor == nil {
                     Button(mapOnly ? "Edit plan" : "Map") { mapOnly.toggle() }.accessibilityIdentifier("toggle-planner-map")
                 }
             }
@@ -83,7 +89,7 @@ struct SavedStopPlannerView: View {
             PlannerPlacePicker(planner: planner, library: model.saved, fieldTitle: fieldName(field),
                 locationTitle: model.running ? "Last real location" : "Current location",
                 onSelect: { choose($0, for: field) },
-                onPin: { planner.picking = nil; pinFor = field; mapOnly = true; liveControlsExpanded = false },
+                onPin: { planner.picking = nil; beginPin(field) },
                 onLocation: { planner.picking = nil; requestLocation(for: field) })
         }
         .sheet(isPresented: $showSchedule) {
@@ -195,11 +201,7 @@ struct SavedStopPlannerView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 map.frame(height: mapOnly ? 460 : 235)
-                if let pinFor {
-                    HStack { Text("Tap the map to place \(fieldName(pinFor).lowercased())."); Spacer()
-                        Button("Cancel") { self.pinFor = nil }
-                    }.font(.subheadline).padding(.horizontal)
-                }
+                if let field = pinFor { pinInstructions(field).padding(.horizontal) }
                 if let interrupted = model.recoverableTripName {
                     VStack(alignment: .leading, spacing: 6) {
                         Label("Interrupted trip", systemImage: "arrow.counterclockwise").font(.headline)
@@ -251,13 +253,7 @@ struct SavedStopPlannerView: View {
 
     private var liveFooter: some View {
         VStack(alignment: .leading, spacing: 4) {
-            if let field = pinFor {
-                HStack {
-                    Text("Tap the map to place " + fieldName(field).lowercased() + ".")
-                    Spacer()
-                    Button("Cancel") { pinFor = nil }
-                }.font(.callout)
-            }
+            if let field = pinFor { pinInstructions(field) }
             Text(model.playbackStatus).font(.headline).lineLimit(dynamicType.isAccessibilitySize ? 1 : 2)
                 .accessibilityIdentifier("sequence-playback-status")
             ProgressView(value: model.playbackProgress).accessibilityLabel("Trip progress")
@@ -298,55 +294,133 @@ struct SavedStopPlannerView: View {
         }
     }
 
+    private func pinInstructions(_ field: PlannerField) -> some View {
+        HStack {
+            Text(pinNotice ?? "Tap a \(fieldName(field).lowercased()) on the map, or move the crosshair and use the map center.")
+            Spacer()
+            Button("Cancel") { endPin() }.accessibilityIdentifier("cancel-map-pin")
+        }.font(.subheadline)
+    }
+
+    private var mapTapField: PlannerField? {
+        if let field = pinFor { return field }
+        guard !model.running, !applying, !planner.preparing else { return nil }
+        switch planner.kind {
+        case .place:
+            return planner.stops.isEmpty ? .start : nil
+        case .route:
+            if planner.stops.isEmpty || planner.needsRealStart { return .start }
+            return planner.stops.count == 1 ? .next : nil
+        case .itinerary:
+            return nil
+        }
+    }
+
+    @MapContentBuilder private var mapContents: some MapContent {
+        ForEach(Array(planner.archives.enumerated()), id: \.offset) { _, path in
+            MapPolyline(coordinates: path.points.map(\.plannerLocation)).stroke(.teal, lineWidth: 5)
+        }
+        if model.running && !model.route.isEmpty {
+            MapPolyline(coordinates: model.route.map(\.plannerLocation)).stroke(.blue, lineWidth: 4)
+        }
+        ForEach(Array(planner.stops.enumerated()), id: \.element.id) { index, item in
+            Marker(item.name, systemImage: index == 0 && planner.kind != .place ? "flag.fill" : "mappin",
+                   coordinate: item.point.plannerLocation)
+                .tint(index == 0 && planner.kind != .place ? .green : .orange)
+        }
+        ForEach(planner.stops) { item in
+            if let entrance = item.stop.entrance {
+                Marker("Entrance · " + item.name, systemImage: "door.left.hand.open", coordinate: entrance.plannerLocation)
+                    .tint(.purple)
+                if entrance.plannerMeters(to: item.point) <= 150 {
+                    MapPolyline(coordinates: [entrance.plannerLocation, item.point.plannerLocation])
+                        .stroke(.purple, style: StrokeStyle(lineWidth: 2, dash: [4, 5]))
+                }
+            }
+        }
+        if let planned = model.planned, model.running {
+            Annotation(model.mode == .preview ? "Preview position" : "Planned position", coordinate: planned.plannerLocation) {
+                Image(systemName: "location.north.circle.fill").font(.title).foregroundStyle(.blue, .white)
+            }
+        }
+    }
+
     private var map: some View {
         MapReader { reader in
-            Map(position: $camera) {
-                ForEach(Array(planner.archives.enumerated()), id: \.offset) { _, path in
-                    MapPolyline(coordinates: path.points.map(\.plannerLocation)).stroke(.teal, lineWidth: 5)
-                }
-                if model.running && !model.route.isEmpty {
-                    MapPolyline(coordinates: model.route.map(\.plannerLocation)).stroke(.blue, lineWidth: 4)
-                }
-                ForEach(Array(planner.stops.enumerated()), id: \.element.id) { index, item in
-                    Marker(item.name, systemImage: index == 0 && planner.kind != .place ? "flag.fill" : "mappin",
-                           coordinate: item.point.plannerLocation)
-                        .tint(index == 0 && planner.kind != .place ? .green : .orange)
-                }
-                ForEach(planner.stops) { item in
-                    if let entrance = item.stop.entrance {
-                        Marker("Entrance · " + item.name, systemImage: "door.left.hand.open", coordinate: entrance.plannerLocation)
-                            .tint(.purple)
-                        if entrance.plannerMeters(to: item.point) <= 150 {
-                            MapPolyline(coordinates: [entrance.plannerLocation, item.point.plannerLocation])
-                                .stroke(.purple, style: StrokeStyle(lineWidth: 2, dash: [4, 5]))
+            GeometryReader { bounds in
+                Map(position: $camera) { mapContents }
+                    .onMapCameraChange { visibleMapCenter = $0.camera.centerCoordinate }
+                    .simultaneousGesture(pinTap(in: reader))
+                    .mapControls { MapCompass(); MapScaleView() }
+                    .accessibilityIdentifier("planner-map")
+                    .overlay {
+                        if pinFor != nil {
+                            Image(systemName: "scope")
+                                .font(.title).foregroundStyle(.primary)
+                                .shadow(color: .white, radius: 2)
+                                .allowsHitTesting(false).accessibilityHidden(true)
                         }
                     }
-                }
-                if let planned = model.planned, model.running {
-                    Annotation(model.mode == .preview ? "Preview position" : "Planned position", coordinate: planned.plannerLocation) {
-                        Image(systemName: "location.north.circle.fill").font(.title).foregroundStyle(.blue, .white)
+                    .overlay(alignment: .bottomLeading) {
+                        if let field = pinFor {
+                            Button("Use map center") {
+                                let frame = bounds.frame(in: .named(mapSpace))
+                                let center = CGPoint(x: frame.midX, y: frame.midY)
+                                let location = reader.convert(center, from: .named(mapSpace)) ?? visibleMapCenter
+                                selectMapPin(location, for: field)
+                            }
+                            .buttonStyle(.borderedProminent).padding(8)
+                            .accessibilityIdentifier("use-map-center")
+                        }
                     }
-                }
-            }
-            .simultaneousGesture(SpatialTapGesture().onEnded { value in
-                guard let field = pinFor, let location = reader.convert(value.location, from: .local) else { return }
-                let point = Coordinate(lat: location.latitude, lng: location.longitude)
-                choose(StopChoice(name: "Map pin", address: String(format: "%.5f, %.5f", point.lat, point.lng), point: point), for: field)
-                pinFor = nil; mapOnly = false
-            })
-            .mapControls { MapCompass(); MapScaleView() }
-            .overlay(alignment: .bottomTrailing) {
-                HStack(spacing: 10) {
-                    if let p = model.planned, model.running {
-                        Button { center(p) } label: { Image(systemName: "location.north.fill") }
-                            .accessibilityLabel("Center on playback")
+                    .overlay(alignment: .bottomTrailing) {
+                        HStack(spacing: 10) {
+                            if let p = model.planned, model.running {
+                                Button { center(p) } label: { Image(systemName: "location.north.fill") }
+                                    .accessibilityLabel("Center on playback")
+                            }
+                            Button { camera = .automatic } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
+                                .accessibilityLabel("Fit plan on map")
+                        }.padding(10).background(.regularMaterial, in: Capsule()).padding(8)
                     }
-                    Button { camera = .automatic } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
-                        .accessibilityLabel("Fit plan on map")
-                }.padding(10).background(.regularMaterial, in: Capsule()).padding(8)
             }
-            .accessibilityIdentifier("planner-map")
         }
+        .coordinateSpace(name: mapSpace)
+        .onDisappear { visibleMapCenter = nil }
+    }
+
+    private func pinTap(in reader: MapProxy) -> some Gesture {
+        let single = SpatialTapGesture(coordinateSpace: .named(mapSpace))
+        let double = SpatialTapGesture(count: 2, coordinateSpace: .named(mapSpace))
+        return double.exclusively(before: single).onEnded { result in
+            guard case .second(let tap) = result, let field = mapTapField else { return }
+            selectMapPin(reader.convert(tap.location, from: .named(mapSpace)), for: field)
+        }
+    }
+
+    private func beginPin(_ field: PlannerField) {
+        invalidatePending()
+        pinNotice = nil
+        pinFor = field
+        mapOnly = true
+        liveControlsExpanded = false
+    }
+
+    private func endPin() {
+        pinFor = nil
+        pinNotice = nil
+        mapOnly = false
+    }
+
+    private func selectMapPin(_ location: CLLocationCoordinate2D?, for field: PlannerField) {
+        guard let location, CLLocationCoordinate2DIsValid(location) else {
+            beginPin(field)
+            pinNotice = "Pan or zoom to a visible spot, then tap Use map center."
+            return
+        }
+        let point = Coordinate(lat: location.latitude, lng: location.longitude)
+        choose(StopChoice(name: "Map pin", address: String(format: "%.5f, %.5f", point.lat, point.lng), point: point), for: field)
+        endPin()
     }
 
     @ViewBuilder private var editor: some View {
@@ -424,7 +498,8 @@ struct SavedStopPlannerView: View {
                 Button { requestLocation(for: field) } label: { Label(model.running ? "Last real location" : "Current location", systemImage: "location") }
                 Spacer()
                 Button { beginPicker(field) } label: { Label("Saved", systemImage: "bookmark") }
-                Button { invalidatePending(); pinFor = field; mapOnly = true } label: { Label("Pin", systemImage: "mappin.and.ellipse") }
+                Button { beginPin(field) } label: { Label("Pin", systemImage: "mappin.and.ellipse") }
+                    .accessibilityIdentifier("pin-" + field.id)
             }.font(.subheadline).frame(minHeight: 44)
         }
     }
@@ -450,7 +525,7 @@ struct SavedStopPlannerView: View {
                 Button("Change place") { beginPicker(.replace(item.id)) }
                 Button("Stop settings") { editing = item }
                 if planner.kind == .place || index > 0 || planner.needsRealStart {
-                    Button("Set entrance or parking pin") { invalidatePending(); pinFor = .entrance(item.id); mapOnly = true }
+                    Button("Set entrance or parking pin") { beginPin(.entrance(item.id)) }
                     if item.stop.entrance != nil { Button("Remove entrance pin") { planner.setEntrance(nil, for: item.id) } }
                 }
                 Button("Move up") { planner.move(item.id, by: -1) }.disabled(index == 0)
@@ -572,7 +647,7 @@ struct SavedStopPlannerView: View {
 
     private func loadSelection() {
         guard let selection = model.plannerSelection else { return }
-        model.plannerSelection = nil; invalidatePending(); mapOnly = false; notice = nil
+        model.plannerSelection = nil; invalidatePending(); endPin(); notice = nil
         let item = selection.item
         let recent = observer.lastReal.flatMap { abs($0.timestamp.timeIntervalSinceNow) <= 30 || model.running ? Coordinate(lat: $0.coordinate.latitude, lng: $0.coordinate.longitude) : nil }
         do {
