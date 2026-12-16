@@ -20,6 +20,16 @@ int32_t mirage_device_connect(MirageDeviceBridge *handle, const char *numeric_ho
 int32_t mirage_device_connect_local(MirageDeviceBridge *handle, const char *numeric_host,
                                    uint16_t remote_pairing_port, uint32_t scope_id,
                                    const uint8_t *pairing_bytes, size_t pairing_size);
+/* Same arguments and operation. Only generic connection failure (4) is refined.
+   Stage bases: 110 socket, 120 bind, 130 initial connection, 140 handshake,
+   150 session setup, 160 session connection, 170 secure session, 180 discovery,
+   190 developer service, 200 first reply, 210 location channel.
+   Socket stages 110, 120, 130 and 160 may add one of the following classes:
+   1 refused, 2 denied, 3 address unavailable, 4 address busy, 5 unreachable,
+   6 reset/aborted, 7 socket timeout. No native error text or arguments escape. */
+int32_t mirage_device_connect_local_report(MirageDeviceBridge *handle, const char *numeric_host,
+                                          uint16_t remote_pairing_port, uint32_t scope_id,
+                                          const uint8_t *pairing_bytes, size_t pairing_size);
 int32_t mirage_device_set(MirageDeviceBridge *handle, double latitude, double longitude);
 int32_t mirage_device_clear(MirageDeviceBridge *handle);
 void mirage_device_destroy(MirageDeviceBridge *handle);

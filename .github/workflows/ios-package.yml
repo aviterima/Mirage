@@ -37,7 +37,7 @@ jobs:
       - name: Build relocated Personal Team project and Mac setup scheme
         run: bash ios/scripts/package-personal-xcode.sh
       - name: Retain the Personal Team project for engineering acceptance
-        if: ${{ inputs.retain_personal_project || (github.event_name == 'push' && github.ref == 'refs/heads/codex/ios-android-parity-20261130') }}
+        if: ${{ inputs.retain_personal_project || (github.event_name == 'push' && (github.ref == 'refs/heads/codex/ios-android-parity-20261130' || github.ref == 'refs/heads/codex/ios-connection-diagnostics-20261215')) }}
         uses: actions/upload-artifact@v4
         with:
           name: Mirage-Personal-Team-engineering-project

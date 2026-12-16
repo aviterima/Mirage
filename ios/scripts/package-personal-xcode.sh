@@ -47,7 +47,7 @@ BUILD="$(ruby -ryaml -e 'print YAML.load_file(ARGV[0]).dig("targets","Mirage","s
 python3 "$ROOT/scripts/verify-engineering-bundle.py" "$APP" iPhoneOS "$STAGE/phone-check.json" --version "$VERSION" --build "$BUILD"
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :MirageNativeDeviceBridge' "$APP/Info.plist")" == enabled ]]
 nm -g "$APP/Mirage" > "$STAGE/phone-symbols"
-grep -Eq '[[:space:]]_mirage_device_connect_local$' "$STAGE/phone-symbols"
+grep -Eq '[[:space:]]_mirage_device_connect_local_report$' "$STAGE/phone-symbols"
 xcodebuild -project "$PROJECT" -scheme 'Prepare This iPhone' -configuration Debug -destination 'generic/platform=macOS' \
   -disableAutomaticPackageResolution -skipPackageUpdates -derivedDataPath "$STAGE/MacBuild" CODE_SIGNING_ALLOWED=NO build > "$STAGE/mac.log" 2>&1 || { tail -80 "$STAGE/mac.log"; exit 1; }
 # Ship only source, prebuilt static libraries and the generated project/plists.

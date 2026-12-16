@@ -41,6 +41,50 @@ const DEVELOPER_SERVICE_UNAVAILABLE: i32 = 11;
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_PAIRING_BYTES: usize = 1024 * 1024;
 
+// Only the opt-in direct diagnostic entry point may return these fixed codes.
+// Preserve the historical status for every other caller. No raw errors, IPs,
+// handshake data or diagnostic state are stored on a handle or in a log.
+mod diagnostic {
+    use super::CONNECTION_FAILED;
+    use std::io::ErrorKind;
+
+    pub const CREATE: i32 = 110;
+    pub const BIND: i32 = 120;
+    pub const FIRST: i32 = 130;
+    pub const HANDSHAKE: i32 = 140;
+    pub const SESSION: i32 = 150;
+    pub const SECOND: i32 = 160;
+    pub const SECURE: i32 = 170;
+    pub const DISCOVERY: i32 = 180;
+    pub const SERVICE: i32 = 190;
+    pub const RESPONSE: i32 = 200;
+    pub const CHANNEL: i32 = 210;
+
+    pub fn socket(stage: i32, kind: ErrorKind) -> i32 {
+        stage + match kind {
+            ErrorKind::ConnectionRefused => 1,
+            ErrorKind::PermissionDenied => 2,
+            ErrorKind::AddrNotAvailable => 3,
+            ErrorKind::AddrInUse => 4,
+            ErrorKind::NetworkUnreachable | ErrorKind::HostUnreachable => 5,
+            ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted => 6,
+            ErrorKind::TimedOut => 7,
+            _ => 0,
+        }
+    }
+
+    pub fn label(status: i32, stage: i32) -> i32 {
+        if status == CONNECTION_FAILED { stage } else { status }
+    }
+
+    pub fn legacy(status: i32) -> i32 {
+        match status {
+            CREATE..=CHANNEL => CONNECTION_FAILED,
+            _ => status,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 struct Endpoint {
     socket: SocketAddr,
@@ -70,7 +114,7 @@ impl Endpoint {
         Some(Self { socket, same_phone })
     }
 
-    async fn connect(self, port: u16) -> Result<tokio::net::TcpStream, i32> {
+    async fn connect(self, port: u16, stage: i32) -> Result<tokio::net::TcpStream, i32> {
         let mut remote = self.socket;
         remote.set_port(port);
         if !self.same_phone {
@@ -85,11 +129,13 @@ impl Endpoint {
         } else {
             tokio::net::TcpSocket::new_v6()
         }
-        .map_err(|_| CONNECTION_FAILED)?;
+        .map_err(|error| diagnostic::socket(diagnostic::CREATE, error.kind()))?;
         let mut local = remote;
         local.set_port(0);
-        socket.bind(local).map_err(|_| CONNECTION_FAILED)?;
-        socket.connect(remote).await.map_err(|_| CONNECTION_FAILED)
+        socket.bind(local)
+            .map_err(|error| diagnostic::socket(diagnostic::BIND, error.kind()))?;
+        socket.connect(remote).await
+            .map_err(|error| diagnostic::socket(stage, error.kind()))
     }
 }
 
@@ -271,13 +317,13 @@ async fn connected(
     let transport = bounded_status(async {
         let stream = provider
             .endpoint
-            .connect(provider.endpoint.socket.port())
+            .connect(provider.endpoint.socket.port(), diagnostic::FIRST)
             .await?;
         let mut client = RemotePairingClient::new(RpPairingSocket::new(stream), "Mirage");
         client
             .attempt_pair_verify()
             .await
-            .map_err(|_| CONNECTION_FAILED)?;
+            .map_err(|_| diagnostic::HANDSHAKE)?;
         // Deliberately do not call connect(): it silently falls back to PIN setup.
         let mut credentials = provider.pairing.clone();
         client
@@ -287,12 +333,14 @@ async fn connected(
         let tunnel_port = client
             .create_tcp_listener()
             .await
-            .map_err(|_| CONNECTION_FAILED)?;
+            .map_err(|_| diagnostic::SESSION)?;
         if tunnel_port == 0 {
-            return Err(CONNECTION_FAILED);
+            return Err(diagnostic::SESSION);
         }
-        let tunnel_stream = provider.endpoint.connect(tunnel_port).await?;
-        let (tunnel, info) = tls_tunnel::connect(tunnel_stream, client.encryption_key()).await?;
+        let tunnel_stream = provider.endpoint.connect(tunnel_port, diagnostic::SECOND).await?;
+        let (tunnel, info) = tls_tunnel::connect(tunnel_stream, client.encryption_key())
+            .await
+            .map_err(|status| diagnostic::label(status, diagnostic::SECURE))?;
         let rsd_port = info.rsd_port;
         let mut adapter =
             idevice::tcp::adapter::Adapter::new(Box::new(tunnel), info.client_ip, info.server_ip);
@@ -311,14 +359,15 @@ async fn connected(
         let stream = adapter
             .connect(rsd_port)
             .await
-            .map_err(|_| CONNECTION_FAILED)?;
+            .map_err(|_| diagnostic::DISCOVERY)?;
         let mut handshake = RsdHandshake::new(stream)
             .await
-            .map_err(|_| CONNECTION_FAILED)?;
+            .map_err(|_| diagnostic::DISCOVERY)?;
         let mut server = RemoteServerClient::connect_rsd(&mut adapter, &mut handshake)
             .await
-            .map_err(service_failure)?;
-        server.read_message(0).await.map_err(service_failure)?;
+            .map_err(|e| diagnostic::label(service_failure(e), diagnostic::SERVICE))?;
+        server.read_message(0).await
+            .map_err(|e| diagnostic::label(service_failure(e), diagnostic::RESPONSE))?;
         Ok(server)
     })
     .await;
@@ -332,7 +381,7 @@ async fn connected(
     };
     let channel = bounded(
         LocationSimulationClient::new(&mut server),
-        CONNECTION_FAILED,
+        diagnostic::CHANNEL,
     )
     .await;
     let mut location = match channel {
@@ -542,7 +591,7 @@ pub unsafe extern "C" fn mirage_device_connect(
     pairing_bytes: *const u8,
     pairing_size: usize,
 ) -> i32 {
-    unsafe {
+    diagnostic::legacy(unsafe {
         connect_input(
             handle,
             host,
@@ -552,7 +601,7 @@ pub unsafe extern "C" fn mirage_device_connect(
             pairing_bytes,
             pairing_size,
         )
-    }
+    })
 }
 
 /// Connect only to the same IP used for the source socket on this iPhone.
@@ -560,6 +609,25 @@ pub unsafe extern "C" fn mirage_device_connect(
 /// Same pointer and lifetime requirements as mirage_device_connect.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mirage_device_connect_local(
+    handle: *mut MirageDeviceBridge,
+    host: *const c_char,
+    remote_pairing_port: u16,
+    scope_id: u32,
+    pairing_bytes: *const u8,
+    pairing_size: usize,
+) -> i32 {
+    diagnostic::legacy(unsafe {
+        mirage_device_connect_local_report(
+            handle, host, remote_pairing_port, scope_id, pairing_bytes, pairing_size,
+        )
+    })
+}
+
+/// The same operation, with a fixed stage code instead of generic status 4.
+/// # Safety
+/// Same pointer and lifetime requirements as mirage_device_connect_local.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mirage_device_connect_local_report(
     handle: *mut MirageDeviceBridge,
     host: *const c_char,
     remote_pairing_port: u16,
@@ -635,7 +703,7 @@ pub unsafe extern "C" fn mirage_device_clear(handle: *mut MirageDeviceBridge) ->
     if handle.is_null() {
         return INVALID_ARGUMENT;
     }
-    unsafe { &*handle }.request(Command::Clear)
+    diagnostic::legacy(unsafe { &*handle }.request(Command::Clear))
 }
 
 /// # Safety
@@ -765,15 +833,41 @@ mod tests {
             socket: address,
             same_phone: true,
         };
-        let outgoing = endpoint.connect(address.port()).await.unwrap();
+        let outgoing = endpoint.connect(address.port(), diagnostic::FIRST).await.unwrap();
         let (_, incoming) = listener.accept().await.unwrap();
         assert_eq!(outgoing.local_addr().unwrap().ip(), address.ip());
         assert_eq!(incoming.ip(), address.ip());
         let stale = Endpoint::parse("192.0.2.215", address.port(), 0, true).unwrap();
-        assert_eq!(
-            stale.connect(address.port()).await.unwrap_err(),
-            CONNECTION_FAILED
-        );
+        let failed = stale.connect(address.port(), diagnostic::FIRST).await.unwrap_err();
+        assert_eq!(failed / 10, diagnostic::BIND / 10);
+        assert_eq!(diagnostic::legacy(failed), CONNECTION_FAILED);
+    }
+
+    #[test]
+    fn fixed_stage_codes_keep_existing_status_and_discard_error_details() {
+        use std::io::ErrorKind;
+        for status in 0..=DEVELOPER_SERVICE_UNAVAILABLE {
+            assert_eq!(diagnostic::legacy(status), status);
+            let tagged = diagnostic::label(status, diagnostic::SECURE);
+            assert_eq!(diagnostic::legacy(tagged), status);
+            if status != CONNECTION_FAILED { assert_eq!(tagged, status); }
+        }
+        for (kind, offset) in [
+            (ErrorKind::ConnectionRefused, 1), (ErrorKind::PermissionDenied, 2),
+            (ErrorKind::AddrNotAvailable, 3), (ErrorKind::AddrInUse, 4),
+            (ErrorKind::NetworkUnreachable, 5), (ErrorKind::HostUnreachable, 5),
+            (ErrorKind::ConnectionReset, 6), (ErrorKind::ConnectionAborted, 6),
+            (ErrorKind::TimedOut, 7), (ErrorKind::Other, 0),
+        ] {
+            for stage in [diagnostic::CREATE, diagnostic::BIND, diagnostic::FIRST, diagnostic::SECOND] {
+                let status = diagnostic::socket(stage, kind);
+                assert_eq!(status, stage + offset);
+                assert_eq!(diagnostic::legacy(status), CONNECTION_FAILED);
+            }
+        }
+        for stage in [140, 150, 170, 180, 190, 200, 210] {
+            assert_eq!(diagnostic::legacy(stage), CONNECTION_FAILED);
+        }
     }
 
     fn synthetic_pairing() -> plist::Dictionary {

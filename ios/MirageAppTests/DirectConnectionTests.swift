@@ -94,4 +94,83 @@ final class DirectConnectionTests: XCTestCase {
         let visited = try await probe.value
         XCTAssertEqual(visited, [addresses[0]])
     }
+
+    private func failedConnectionSummary(_ statuses: [Int32]) async throws -> String {
+        let addresses = try candidates(statuses.count)
+        var visited: [PhoneServiceEndpoint] = []
+        defer { XCTAssertEqual(visited, addresses) }
+        do {
+            try await DeviceTransport.connectDirect(to: addresses) { candidate in
+                let index = try XCTUnwrap(addresses.firstIndex(of: candidate))
+                visited.append(candidate)
+                try DeviceTransportError.check(statuses[index])
+            }
+            XCTFail("The injected failures should exhaust all candidates.")
+            return ""
+        } catch let failure as LocationConnectionUnavailable {
+            return failure.localizedDescription.lowercased()
+        }
+    }
+
+    func testStageSummariesIdentifyTheFailureWithoutExposingTheEndpoint() async throws {
+        let cases: [(Int32, String)] = [(131, "connection refused"), (120, "local address"),
+                                         (140, "handshake"), (180, "service discovery"), (210, "location channel")]
+        for (status, stage) in cases {
+            let text = try await failedConnectionSummary([status])
+            let detail = text.replacingOccurrences(of: "local addresses tried", with: "")
+            XCTAssertTrue(detail.contains(stage), text)
+            XCTAssertTrue(text.contains("1 of 1"), text)
+            XCTAssertFalse(text.contains("192.0.2"), text)
+            XCTAssertFalse(text.contains("54000"), text)
+        }
+    }
+
+    func testASeparateFailureSummaryNeverInheritsThePreviousStage() async throws {
+        let mixed = try await failedConnectionSummary([131, 7])
+        XCTAssertTrue(mixed.contains("some connection attempts timed out and the others failed"), mixed)
+        XCTAssertTrue(mixed.contains("connection refused"), mixed)
+        XCTAssertTrue(mixed.contains("2 of 2"), mixed)
+        let fresh = try await failedConnectionSummary([4])
+        XCTAssertTrue(fresh.contains("connection failed"), fresh)
+        XCTAssertFalse(fresh.contains("connection refused"), fresh)
+        XCTAssertFalse(fresh.contains("timed out"), fresh)
+    }
+
+    func testReportsBothFamiliesInOrderWithoutPrivateAddresses() async throws {
+        let first = try candidates(1)[0]
+        let bytes: [UInt8] = [0x20, 1, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7]
+        let v6 = try XCTUnwrap(PhoneServiceAddress(bytes: bytes))
+        let second = PhoneServiceEndpoint(address: v6, port: first.port)
+        do {
+            try await DeviceTransport.connectDirect(to: [first, second]) { candidate in
+                try DeviceTransportError.check(candidate == first ? 131 : 170)
+            }
+            XCTFail("Both addresses failed.")
+        } catch let failure as LocationConnectionUnavailable {
+            let text = failure.localizedDescription
+            XCTAssertTrue(text.contains("IPv4 · Initial connection · connection refused (131)\nIPv6 · Secure session · failed (170)"))
+            XCTAssertFalse(text.contains(v6.numericHost))
+            XCTAssertFalse(text.contains(first.address.numericHost))
+            XCTAssertFalse(text.contains(String(first.port)))
+        }
+    }
+
+    func testStageFailuresRetryButSuccessAndTerminalErrorsStop() async throws {
+        let addresses = try candidates(3)
+        for terminal in [Int32(0), 10, 11] {
+            var visited: [PhoneServiceEndpoint] = []
+            do {
+                try await DeviceTransport.connectDirect(to: addresses) { candidate in
+                    visited.append(candidate)
+                    try DeviceTransportError.check(candidate == addresses[0] ? 140 : terminal)
+                }
+                XCTAssertEqual(terminal, 0, "Terminal status was swallowed.")
+            } catch DeviceTransportError.pairingRejected {
+                XCTAssertEqual(terminal, 10)
+            } catch DeviceTransportError.developerServiceUnavailable {
+                XCTAssertEqual(terminal, 11)
+            }
+            XCTAssertEqual(visited, Array(addresses.prefix(2)))
+        }
+    }
 }

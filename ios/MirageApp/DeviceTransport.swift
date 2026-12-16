@@ -74,15 +74,22 @@ final class DeviceTransport: LocationOutput, @unchecked Sendable {
         // of serial native attempts when an interface has many temporary addresses.
         let addresses = candidates.prefix(6)
         var timeouts = 0
+        // Only fixed labels live here, for the duration of this one attempt.
+        var failures: [String] = []
         for candidate in addresses {
             try Task.checkCancellation()
+            let family = candidate.address.bytes.count == 4 ? "IPv4" : "IPv6"
             do {
                 try await attempt(candidate)
                 return
             } catch DeviceTransportError.timedOut {
                 timeouts += 1
+                failures.append("\(family) · timed out")
             } catch DeviceTransportError.connectionFailed {
-                continue
+                failures.append("\(family) · connection failed")
+            } catch let detail as DirectConnectionFailure {
+                if detail.timedOut { timeouts += 1 }
+                failures.append("\(family) · \(detail.summary)")
             }
         }
         try Task.checkCancellation()
@@ -92,7 +99,8 @@ final class DeviceTransport: LocationOutput, @unchecked Sendable {
         case addresses.count: reason = "The developer service connection timed out."
         default: reason = "Some connection attempts timed out and the others failed."
         }
-        throw LocationConnectionUnavailable("Mirage found this iPhone on the local network. \(reason) Local addresses tried: \(addresses.count) of \(candidates.count). Standalone output is unavailable.")
+        let report = failures.joined(separator: "\n")
+        throw LocationConnectionUnavailable("\(reason) Local addresses tried: \(addresses.count) of \(candidates.count).\n\(report)\nStandalone output is unavailable.")
     }
 
     #if MIRAGE_DEVICE_BRIDGE
@@ -119,7 +127,7 @@ final class DeviceTransport: LocationOutput, @unchecked Sendable {
                 pairing.withUnsafeBytes { bytes -> Int32 in
                     let pointer = bytes.bindMemory(to: UInt8.self).baseAddress
                     if let scope = endpoint.localScope {
-                        return mirage_device_connect_local(handle, hostPointer, endpoint.port, scope, pointer, bytes.count)
+                        return mirage_device_connect_local_report(handle, hostPointer, endpoint.port, scope, pointer, bytes.count)
                     }
                     return mirage_device_connect(handle, hostPointer, endpoint.port, pointer, bytes.count)
                 }
@@ -192,6 +200,44 @@ private final class NativeHandleForShutdown: @unchecked Sendable {
 }
 #endif
 
+// The bridge reports only a stage and (for sockets) an allowlisted category.
+// Never include a candidate address, OS error string or credential in the report.
+private struct DirectConnectionFailure: Error {
+    let summary: String
+    let timedOut: Bool
+
+    init?(_ code: Int32) {
+        let stage: String
+        switch code {
+        case 110...117: stage = "Socket creation"
+        case 120...127: stage = "Local address binding"
+        case 130...137: stage = "Initial connection"
+        case 140: stage = "Initial handshake"
+        case 150: stage = "Session setup"
+        case 160...167: stage = "Session connection"
+        case 170: stage = "Secure session"
+        case 180: stage = "Service discovery"
+        case 190: stage = "Developer service"
+        case 200: stage = "First service reply"
+        case 210: stage = "Location channel"
+        default: return nil
+        }
+        let reason: String
+        switch code % 10 {
+        case 1: reason = "connection refused"
+        case 2: reason = "access denied"
+        case 3: reason = "address unavailable"
+        case 4: reason = "address in use"
+        case 5: reason = "unreachable"
+        case 6: reason = "connection interrupted"
+        case 7: reason = "timed out"
+        default: reason = "failed"
+        }
+        timedOut = code % 10 == 7
+        summary = "\(stage) · \(reason) (\(code))"
+    }
+}
+
 enum DeviceTransportError: LocalizedError {
     case notBuilt, invalidSetup, pairingUnavailable, invalidPairing, notConnected
     case connectionFailed, writeFailed, clearFailed, timedOut, alreadyConnected, workerUnavailable
@@ -241,7 +287,9 @@ enum DeviceTransportError: LocalizedError {
         case 8: throw alreadyConnected
         case 10: throw pairingRejected
         case 11: throw developerServiceUnavailable
-        default: throw workerUnavailable
+        default:
+            if let detail = DirectConnectionFailure(status) { throw detail }
+            throw workerUnavailable
         }
     }
 }
