@@ -200,7 +200,7 @@ private final class NativeHandleForShutdown: @unchecked Sendable {
 }
 #endif
 
-// The bridge reports only a stage and (for sockets) an allowlisted category.
+// The bridge reports only a stage and an allowlisted failure category.
 // Never include a candidate address, OS error string or credential in the report.
 private struct DirectConnectionFailure: Error {
     let summary: String
@@ -212,7 +212,7 @@ private struct DirectConnectionFailure: Error {
         case 110...117: stage = "Socket creation"
         case 120...127: stage = "Local address binding"
         case 130...137: stage = "Initial connection"
-        case 140: stage = "Initial handshake"
+        case 140...149: stage = "Initial handshake"
         case 150: stage = "Session setup"
         case 160...167: stage = "Session connection"
         case 170: stage = "Secure session"
@@ -223,15 +223,27 @@ private struct DirectConnectionFailure: Error {
         default: return nil
         }
         let reason: String
-        switch code % 10 {
-        case 1: reason = "connection refused"
-        case 2: reason = "access denied"
-        case 3: reason = "address unavailable"
-        case 4: reason = "address in use"
-        case 5: reason = "unreachable"
-        case 6: reason = "connection interrupted"
-        case 7: reason = "timed out"
-        default: reason = "failed"
+        switch code {
+        case 141: reason = "closed before reply"
+        case 142: reason = "reset before reply"
+        case 143: reason = "could not send request"
+        case 144: reason = "access denied"
+        case 145: reason = "reply cut short"
+        case 146: reason = "unreadable JSON"
+        case 147: reason = "timed out"
+        case 148: reason = "unexpected reply format"
+        case 149: reason = "other socket error"
+        default:
+            switch code % 10 {
+            case 1: reason = "connection refused"
+            case 2: reason = "access denied"
+            case 3: reason = "address unavailable"
+            case 4: reason = "address in use"
+            case 5: reason = "unreachable"
+            case 6: reason = "connection interrupted"
+            case 7: reason = "timed out"
+            default: reason = "failed"
+            }
         }
         timedOut = code % 10 == 7
         summary = "\(stage) · \(reason) (\(code))"

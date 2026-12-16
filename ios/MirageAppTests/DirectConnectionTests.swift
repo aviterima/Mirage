@@ -125,6 +125,24 @@ final class DirectConnectionTests: XCTestCase {
         }
     }
 
+    func testOpeningReportsFixedReasonsWithoutEndpointOrPairingAdvice() async throws {
+        let expected = ["failed", "closed before reply", "reset before reply",
+                        "could not send request", "access denied", "reply cut short",
+                        "unreadable json", "timed out", "unexpected reply format", "other socket error"]
+        for (index, reason) in expected.enumerated() {
+            let code = Int32(140 + index)
+            let text = try await failedConnectionSummary([code])
+            XCTAssertTrue(text.contains("initial handshake · \(reason) (\(code))"), text)
+            XCTAssertEqual(text.contains("connection timed out"), code == 147)
+            XCTAssertFalse(text.contains("pairing"), text)
+            XCTAssertFalse(text.contains("192.0.2"), text)
+            XCTAssertFalse(text.contains("54000"), text)
+        }
+        let mixed = try await failedConnectionSummary([141, 148])
+        XCTAssertTrue(mixed.contains("closed before reply (141)"), mixed)
+        XCTAssertTrue(mixed.contains("unexpected reply format (148)"), mixed)
+    }
+
     func testASeparateFailureSummaryNeverInheritsThePreviousStage() async throws {
         let mixed = try await failedConnectionSummary([131, 7])
         XCTAssertTrue(mixed.contains("some connection attempts timed out and the others failed"), mixed)

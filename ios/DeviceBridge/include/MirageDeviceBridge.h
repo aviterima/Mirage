@@ -26,7 +26,11 @@ int32_t mirage_device_connect_local(MirageDeviceBridge *handle, const char *nume
    190 developer service, 200 first reply, 210 location channel.
    Socket stages 110, 120, 130 and 160 may add one of the following classes:
    1 refused, 2 denied, 3 address unavailable, 4 address busy, 5 unreachable,
-   6 reset/aborted, 7 socket timeout. No native error text or arguments escape. */
+   6 reset/aborted, 7 socket timeout.
+   Initial handshake: 140 unclassified, 141 closed without reply, 142 reset
+   before reply, 143 write failed, 144 denied, 145 incomplete reply, 146 JSON
+   error, 147 timeout, 148 unexpected reply shape, 149 other socket error.
+   No native error text or arguments escape. */
 int32_t mirage_device_connect_local_report(MirageDeviceBridge *handle, const char *numeric_host,
                                           uint16_t remote_pairing_port, uint32_t scope_id,
                                           const uint8_t *pairing_bytes, size_t pairing_size);

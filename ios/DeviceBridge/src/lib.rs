@@ -45,7 +45,7 @@ const MAX_PAIRING_BYTES: usize = 1024 * 1024;
 // Preserve the historical status for every other caller. No raw errors, IPs,
 // handshake data or diagnostic state are stored on a handle or in a log.
 mod diagnostic {
-    use super::CONNECTION_FAILED;
+    use super::{CONNECTION_FAILED, IdeviceError};
     use std::io::ErrorKind;
 
     pub const CREATE: i32 = 110;
@@ -59,6 +59,26 @@ mod diagnostic {
     pub const SERVICE: i32 = 190;
     pub const RESPONSE: i32 = 200;
     pub const CHANNEL: i32 = 210;
+
+    // The opening request does not use the pairing record. Do not turn an
+    // interrupted exchange or a decoding error into a credential rejection.
+    pub fn handshake(error: IdeviceError, started: bool) -> i32 {
+        HANDSHAKE + match error {
+            IdeviceError::Socket(e) => match e.kind() {
+                ErrorKind::PermissionDenied => 4,
+                ErrorKind::TimedOut => 7,
+                _ if started => 5,
+                ErrorKind::UnexpectedEof => 1,
+                ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted => 2,
+                ErrorKind::BrokenPipe | ErrorKind::WriteZero => 3,
+                _ => 9,
+            },
+            IdeviceError::Json(_) => 6,
+            IdeviceError::Timeout => 7,
+            IdeviceError::UnexpectedResponse(_) => 8,
+            _ => 0,
+        }
+    }
 
     pub fn socket(stage: i32, kind: ErrorKind) -> i32 {
         stage + match kind {
@@ -82,6 +102,69 @@ mod diagnostic {
             CREATE..=CHANNEL => CONNECTION_FAILED,
             _ => status,
         }
+    }
+}
+
+// Record only whether the first read returned data. Never inspect, copy or
+// log response bytes. Stop observing as soon as the first byte arrives.
+mod opening {
+    use super::{RemotePairingClient, RpPairingSocket, diagnostic};
+    use std::{
+        io,
+        pin::Pin,
+        sync::atomic::{AtomicBool, Ordering},
+        task::{Context, Poll},
+    };
+    use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+
+    pub(super) struct Observed<'a, S> {
+        stream: S,
+        first_read: Option<&'a AtomicBool>,
+    }
+
+    impl<S> std::fmt::Debug for Observed<'_, S> {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("Mirage stream [private]")
+        }
+    }
+
+    impl<S: AsyncRead + Unpin> AsyncRead for Observed<'_, S> {
+        fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>)
+            -> Poll<io::Result<()>>
+        {
+            let before = buf.filled().len();
+            let result = Pin::new(&mut self.stream).poll_read(cx, buf);
+            if buf.filled().len() > before {
+                if let Some(marker) = self.first_read.take() {
+                    marker.store(true, Ordering::Relaxed);
+                }
+            }
+            result
+        }
+    }
+
+    impl<S: AsyncWrite + Unpin> AsyncWrite for Observed<'_, S> {
+        fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8])
+            -> Poll<io::Result<usize>>
+        {
+            Pin::new(&mut self.stream).poll_write(cx, buf)
+        }
+        fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.stream).poll_flush(cx)
+        }
+        fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.stream).poll_shutdown(cx)
+        }
+    }
+
+    pub(super) async fn start<S: idevice::ReadWrite>(
+        stream: S, marker: &AtomicBool,
+    ) -> Result<RemotePairingClient<RpPairingSocket<Observed<'_, S>>>, i32> {
+        let observed = Observed { stream, first_read: Some(marker) };
+        let mut client = RemotePairingClient::new(RpPairingSocket::new(observed), "Mirage");
+        client.attempt_pair_verify().await
+            .map_err(|error| diagnostic::handshake(error, marker.load(Ordering::Relaxed)))?;
+        Ok(client)
     }
 }
 
@@ -319,11 +402,8 @@ async fn connected(
             .endpoint
             .connect(provider.endpoint.socket.port(), diagnostic::FIRST)
             .await?;
-        let mut client = RemotePairingClient::new(RpPairingSocket::new(stream), "Mirage");
-        client
-            .attempt_pair_verify()
-            .await
-            .map_err(|_| diagnostic::HANDSHAKE)?;
+        let started = std::sync::atomic::AtomicBool::new(false);
+        let mut client = opening::start(stream, &started).await?;
         // Deliberately do not call connect(): it silently falls back to PIN setup.
         let mut credentials = provider.pairing.clone();
         client
@@ -867,6 +947,67 @@ mod tests {
         }
         for stage in [140, 150, 170, 180, 190, 200, 210] {
             assert_eq!(diagnostic::legacy(stage), CONNECTION_FAILED);
+        }
+    }
+
+    #[tokio::test]
+    async fn opening_distinguishes_no_reply_from_a_partial_reply_and_decode_errors() {
+        use std::sync::atomic::AtomicBool;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        async fn exchange(reply: &[u8]) -> i32 {
+            let (socket, mut peer) = tokio::io::duplex(1024);
+            let marker = AtomicBool::new(false);
+            let serve = async {
+                let mut header = [0u8; 11];
+                peer.read_exact(&mut header).await.unwrap();
+                assert_eq!(&header[..9], b"RPPairing");
+                let size = u16::from_be_bytes([header[9], header[10]]);
+                peer.read_exact(&mut vec![0; usize::from(size)]).await.unwrap();
+                peer.write_all(reply).await.unwrap();
+                peer.shutdown().await.unwrap();
+            };
+            let (outcome, ()) = tokio::join!(opening::start(socket, &marker), serve);
+            outcome.err().unwrap_or(OK)
+        }
+
+        fn frame(json: &[u8]) -> Vec<u8> {
+            let mut bytes = b"RPPairing".to_vec();
+            bytes.extend_from_slice(&(json.len() as u16).to_be_bytes());
+            bytes.extend_from_slice(json);
+            bytes
+        }
+        assert_eq!(exchange(b"").await, 141);
+        assert_eq!(exchange(b"R").await, 145);
+        assert_eq!(exchange(&frame(b"{}")[..12]).await, 145);
+        assert_eq!(exchange(&frame(b"{")).await, 146);
+        assert_eq!(exchange(&frame(b"{}")).await, 148);
+        let good = br#"{"message":{"plain":{"_0":{"response":{"_1":{"handshake":{"_0":{}}}}}}}}"#;
+        assert_eq!(exchange(&frame(good)).await, OK);
+        assert_eq!(exchange(b"").await, 141);
+    }
+
+    #[test]
+    fn opening_drops_underlying_error_strings_and_preserves_legacy_codes() {
+        use std::io::{Error, ErrorKind};
+        for (kind, started, expected) in [
+            (ErrorKind::UnexpectedEof, false, 141),
+            (ErrorKind::ConnectionReset, false, 142),
+            (ErrorKind::ConnectionAborted, false, 142),
+            (ErrorKind::BrokenPipe, false, 143),
+            (ErrorKind::WriteZero, false, 143),
+            (ErrorKind::PermissionDenied, false, 144),
+            (ErrorKind::ConnectionReset, true, 145),
+            (ErrorKind::TimedOut, false, 147),
+            (ErrorKind::Other, false, 149),
+        ] {
+            let failure = IdeviceError::Socket(Error::new(kind, "discard this string"));
+            assert_eq!(diagnostic::handshake(failure, started), expected);
+        }
+        assert_eq!(diagnostic::handshake(IdeviceError::Timeout, false), 147);
+        assert_eq!(diagnostic::handshake(IdeviceError::NotFound, false), 140);
+        for code in 140..=149 {
+            assert_eq!(diagnostic::legacy(code), CONNECTION_FAILED);
         }
     }
 
