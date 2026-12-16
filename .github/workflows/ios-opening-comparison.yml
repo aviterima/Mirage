@@ -1,0 +1,30 @@
+name: Mirage initial reply comparison
+on:
+  push:
+    branches: [codex/ios-connection-diagnostics-20261215]
+    paths:
+      - 'diagnostics/initial-reply/**'
+      - '.github/workflows/ios-opening-comparison.yml'
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build the Mac tool and run local socket fixtures
+        run: |
+          cd diagnostics/initial-reply
+          bash -n check.command
+          xcrun swiftc -swift-version 5 MacCheck.swift -o "$RUNNER_TEMP/compare"
+          xcrun swiftc -swift-version 5 -DSELF_TEST MacCheck.swift -o "$RUNNER_TEMP/check"
+          "$RUNNER_TEMP/check" opening.json
+      - name: Compare with the pinned iPhone transport in memory
+        run: |
+          rustup toolchain install 1.90.0 --profile minimal
+          cat diagnostics/initial-reply/parity.rs >> ios/DeviceBridge/src/lib.rs
+          cargo +1.90.0 test --locked --manifest-path ios/DeviceBridge/Cargo.toml mac_opening_matches_phone | tee "$RUNNER_TEMP/result"
+          grep -q '1 passed; 0 failed' "$RUNNER_TEMP/result"
