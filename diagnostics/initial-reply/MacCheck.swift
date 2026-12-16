@@ -365,5 +365,9 @@ func test(_ path: String) throws {
 }
 try test(CommandLine.arguments[1])
 #else
-if CommandLine.arguments.count == 2 { live(CommandLine.arguments[1]) }
+// Top-level execution starts on the main thread. Keep the modal prompt and
+// Bonjour delegate on that thread even under the Swift 5 language mode.
+if CommandLine.arguments.count == 2 {
+    MainActor.assumeIsolated { live(CommandLine.arguments[1]) }
+}
 #endif
