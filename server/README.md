@@ -14,21 +14,20 @@ The pilot requires Firestore, a service identity permitted to verify and consume
 The app sends its UUID in `X-Mirage-Install`. For each purchase it also sets Play’s obfuscated account ID to the lowercase SHA-256 hex digest of the UTF-8 lowercase UUID. This binds a token to its original installation during the pilot. An installation UUID alone is not authenticated identity.
 
 - `GET /v1/credits` returns `credits`, `checkoutEnabled` and `packageName`. Require a positive readiness flag and matching package before starting checkout.
-- `POST /v1/purchase` takes JSON fields `productId` and `purchaseToken`. The server accepts only `mirage_routes_4`, `mirage_routes_10` and `mirage_routes_30`. Set them up as single-quantity consumable one-time products. No assistant entitlement is available in this pilot.
+- `POST /v1/purchase` takes JSON fields `productId` and `purchaseToken`. The server accepts only `mirage_routes_4` and `mirage_routes_10`. Set them up as single-quantity consumable one-time products. No assistant entitlement is available in this pilot.
 - A verified purchase atomically writes a token-hash receipt and adds credits once, then calls Google Play to consume the purchase for repeat sales. A retry with the same token and account completes a missed consumption step or returns the current balance. Treat only `verified: true` with a numeric `credits` balance as confirmed. Refresh unconsumed purchases on reconnect. Never grant credits locally.
 - Responses from the map proxy include the `X-Mirage-Credits` balance when available. A 402 means insufficient credits for the request. A 429 means a pooled service limit was reached. Display the returned message and offer pins or saved places when search allowance runs out.
 
 ## What a test pack covers
 
-A successful new directions response costs one credit per leg, including when requested for a preview. A request with two intermediate stops uses three credits. The gateway accepts up to ten intermediate stops per request. Standard driving requests omit live traffic. A matching route identified by normalized origin, destination, waypoints, travel mode and transit preference can be requested up to twice more in the following 30 minutes without another credit, including after the balance reaches zero. A later calculation can cost credits again. The short-term deduplication ledger stores request digests and counters, never route responses. Expired entries are pruned on the next successful new debit.
+A successful new directions response costs one credit per leg, including when requested for a preview. A request with two intermediate stops uses three credits. The gateway accepts up to ten intermediate stops per request. Standard driving requests omit live traffic. A matching route identified by normalized origin, destination, waypoints, travel mode and transit preference can be requested once more in the following 30 minutes without another credit, including after the balance reaches zero. A later calculation can cost credits again. The short-term deduplication ledger stores request digests and counters, never route responses. Expired entries are pruned on the next successful new debit.
 
 The pilot limits all external attempts, including failures. A failed calculation spends no route credit. Search and lookup requests require a positive balance and spend no route credits.
 
 | Product | Legs | Place searches | Address lookups | Directions attempts |
 | --- | ---: | ---: | ---: | ---: |
-| mirage_routes_4 | 4 | 2 | 4 | 16 |
-| mirage_routes_10 | 10 | 5 | 10 | 40 |
-| mirage_routes_30 | 30 | 15 | 30 | 120 |
+| mirage_routes_4 | 4 | 2 | 4 | 10 |
+| mirage_routes_10 | 10 | 5 | 10 | 25 |
 
 Each allowance pools across purchases. The attempts allowance includes initial calculations, duplicate requests and retries. Exhausted attempts may need support even when route credits remain. Before paid release, meter real costs, add authenticated support and recovery, and remove any possibility of stranding paid credits after technical failures.
 

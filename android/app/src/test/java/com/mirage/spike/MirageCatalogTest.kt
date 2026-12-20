@@ -4,9 +4,10 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MirageCatalogTest {
-    @Test fun onlyTheThreeRefillsAreConsumable() {
-        assertEquals(listOf(4, 10, 30), MirageCatalog.packs.values.toList())
+    @Test fun onlyTheTwoLaunchRefillsAreConsumable() {
+        assertEquals(listOf(4, 10), MirageCatalog.packs.values.toList())
         assertFalse(MirageCatalog.canBuy(MirageCatalog.ASSISTANT, true, false, "€12.90"))
+        assertFalse(MirageCatalog.canBuy("mirage_routes_30", true, false, "€24.99"))
         assertFalse(MirageCatalog.canBuy("credits_500", true, false, "€12.90"))
     }
     @Test fun requireLiveOfferAndIdleCheckout() {

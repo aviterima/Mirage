@@ -1,0 +1,29 @@
+Does an arrival alert fire on the right block? Does it fire twice while you wait? With Mirage, you can repeat the trip after a code change without getting back in the car.
+
+Mirage is a GPS simulator for developers and testers. It uses Android’s mock location setting to send simulated positions to compatible apps on your test phone.
+
+Start at a single place
+Search for a destination, choose a saved place or drop a pin. Check how your app responds when a test begins inside or outside a location boundary.
+
+Test a moving route
+Choose a start and destination, then preview the route on the map. Switch between driving, cycling and walking. Adjust speed and traffic settings to see how your app handles a slow approach or a quick pass.
+
+Build a trip with stops
+Set the order of visits and how long to stay at each stop. Add another stop while a simulation is running, or combine a drive, a parking stop and an out-and-back hike.
+
+Repeat a test
+Save places, routes and itineraries for later. Record a simulated trip, or stop simulation and record a real journey. Replay the recorded positions at 1×, 2×, 5× or 10× speed. You can rename or delete recordings on the phone.
+
+Before you start
+Enable Developer options and select Mirage as the mock location app. Simulated locations can affect other apps on the device. Some apps identify or ignore mock locations. Maps, online search, routing and trail lookups need a network connection. Voice input is optional.
+
+Tap Stop to end a simulation. End any recording separately with Stop and save. To remove Mirage as the mock location provider, clear the selection in Developer options.
+
+Use Mirage only on a test device with apps you own or have permission to test. End simulation and confirm your real location before using the phone for navigation.
+
+Online route packs
+Install Mirage for free. Custom online routes require a one-time credit pack. Choose four or ten route credits. There is no subscription or automatic renewal.
+
+One credit covers one successfully calculated online leg from one stop to the next, including a route preview. A round trip with one destination normally uses two credits. A changed route or a later recalculation can use more. Pausing and resuming do not spend credits.
+
+The four-credit pack includes two online place searches and four address lookups. The ten-credit pack includes five online place searches and ten address lookups. You can also drop a pin or choose a saved place. See Route packs & voice in Settings for the balance and limits.

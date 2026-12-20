@@ -1,0 +1,1 @@
+Plan a test route, add timed stops, and replay recorded journeys at up to 10× speed. Android Developer options and mock location setup are required for simulation.

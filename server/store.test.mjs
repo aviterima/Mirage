@@ -46,15 +46,15 @@ test("concurrent redemptions and replay yield one pack", async () => {
   assert.deepEqual(responses[1], responses[0]);
   assert.deepEqual(await redeem(f), responses[0]);
   assert.equal(f.payment.consumptionState, 1);
-  assert.deepEqual(f.docs.get(walletId), { credits: 4, places: 2, geocode: 4, directions: 16 });
+  assert.deepEqual(f.docs.get(walletId), { credits: 4, places: 2, geocode: 4, directions: 10 });
   assert.ok(!JSON.stringify([...f.docs.entries()]).includes(order.purchaseToken));
 });
 test("second distinct Play purchase adds to the same wallet", async () => {
   const f = fixture();
   await redeem(f);
   f.payment.consumptionState = 0;
-  f.payment.productId = "mirage_routes_30";
-  assert.equal((await redeem({ ...f, productId: f.payment.productId, purchaseToken: "another" })).credits, 34);
+  f.payment.productId = "mirage_routes_10";
+  assert.equal((await redeem({ ...f, productId: f.payment.productId, purchaseToken: "another" })).credits, 14);
 });
 test("consume failure and response loss recover without a second grant", async () => {
   const f = fixture();
@@ -111,13 +111,14 @@ test("only a complete route debits one credit per leg", () => {
   assert.equal(completeLeg(w, trip, 2).credits, 0);
   assert.throws(() => reserve({ ...w, credits: 1 }, "directions", trip, 1), { status: 402 });
 });
-test("one paid preview allows two bounded same-route repeats, even at a zero balance", () => {
+test("one paid preview allows one bounded same-route repeat, even at a zero balance", () => {
   const w = { credits: 1, directions: 4 };
   Object.assign(w, reserve(w, "directions", leg, 10).patch);
   Object.assign(w, completeLeg(w, leg, 12));
   assert.equal(w.credits, 0);
   assert.deepEqual(completeLeg(w, leg, 13), {});
-  for (const now of [20, 25]) {
+  {
+    const now = 20;
     const r = reserve(w, "directions", leg, now);
     assert.equal(r.repeat, true);
     Object.assign(w, r.patch);
@@ -125,4 +126,18 @@ test("one paid preview allows two bounded same-route repeats, even at a zero bal
   }
   assert.throws(() => reserve(w, "directions", leg, 50), { status: 429 });
   assert.throws(() => reserve(w, "directions", leg, 1800012), { status: 402 });
+});
+
+test("launch packs bound the number of paid calls and exclude deferred products", async () => {
+  for (const count of [4, 10]) {
+    const f = fixture();
+    f.payment.productId = f.productId = "mirage_routes_" + count;
+    await redeem(f);
+    const w = f.docs.get(walletId);
+    assert.deepEqual(w, { credits: count, places: count/2, geocode: count, directions: 5*count/2 });
+    assert.equal(32*w.places + 5*w.geocode + 5*w.directions, count === 10 ? 335 : 134);
+  }
+  for (const productId of ["mirage_routes_30", "mirage_assistant"]) {
+    await assert.rejects(redeem({ ...fixture(), productId }), {status:400});
+  }
 });

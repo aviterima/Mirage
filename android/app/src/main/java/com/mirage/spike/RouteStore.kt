@@ -71,18 +71,28 @@ internal fun RouteOffers(
         }
         Text("Pay once per pack. No subscription or automatic refills.", fontWeight = FontWeight.SemiBold)
         Text("One credit covers one successful online route leg, from one stop to the next. Home to a café and back uses two. Distance and time do not change the cost.")
-        Text("The first successful calculation, including a preview, uses credits. Pausing, resuming and failed calculations cost nothing. A changed route or a later recalculation can use more.",
+        Text("The first successful calculation uses a credit even if you only preview it. One identical request within 30 minutes is included. Changed or later routes can cost credits. Pausing and failed calculations use no credits.",
             style = MaterialTheme.typography.bodyMedium)
         if (!enabled) {
             Text("Preview only. Purchases are off and your current trip is unchanged.",
                 color = colors.primary, modifier = Modifier.testTag("storePreview"))
         } else {
-            Text("Test purchases stay on this installation. Online searches require a balance and have separate limits. You can always select a saved place or drop a pin.",
+            Text("Test packs are tied to this installation. Use the Search key for online places while you have credits. Saved places and pins need no online search. Searches and route attempts have limits, including retries.",
                 style = MaterialTheme.typography.bodyMedium)
             state.message?.let { Text(it, modifier = Modifier.testTag("storeStatus"), color = colors.primary) }
             TextButton(enabled = !state.busy, onClick = refresh, modifier = Modifier.testTag("refreshPacks")) {
                 Text("Check balance and pending purchases")
             }
+        }
+        var example by remember { mutableStateOf(false) }
+        OutlinedButton(onClick = { example = !example }, modifier = Modifier.testTag("storeExample")) {
+            Text(if (example) "Hide example" else "How many credits would I use?")
+        }
+        if (example) {
+            Text("Home → café · 1 credit\nStay for 20 minutes · 0 credits\nCafé → office · 1 credit\nOffice → home · 1 credit",
+                style = MaterialTheme.typography.bodyMedium)
+            Text("Total for three new legs · 3 credits", fontWeight = FontWeight.Bold)
+            Text("This example uses no credits and does not start a trip.", style = MaterialTheme.typography.bodySmall)
         }
         MirageCatalog.packs.forEach { (id, legs) ->
             val price = state.prices[id]
@@ -93,7 +103,7 @@ internal fun RouteOffers(
                 Column(Modifier.fillMaxWidth().padding(15.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("$legs route credits", style = MaterialTheme.typography.titleMedium)
                     Text("Up to ${legs / 2} round trips with one stop each.", style = MaterialTheme.typography.bodyMedium)
-                    if (enabled) Text("Includes ${legs / 2} online place searches and $legs address lookups.",
+                    if (enabled) Text("Includes ${legs / 2} place searches, $legs address lookups and up to ${5 * legs / 2} route attempts.",
                         style = MaterialTheme.typography.bodySmall)
                     Button(onClick = { if (available) buy(id) }, enabled = available,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("buy_$id")) {

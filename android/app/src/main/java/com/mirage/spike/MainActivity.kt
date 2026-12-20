@@ -17,7 +17,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -123,8 +123,28 @@ private fun AppRoot(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { hasLocPerm = fineGranted() }
 
-    LaunchedEffect(Unit) {
-        if (!hasLocPerm) permissionLauncher.launch(neededPermissions())
+    var explainLocation by rememberSaveable { mutableStateOf(!hasLocPerm) }
+    if (explainLocation && !hasLocPerm) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { explainLocation = false },
+            title = { androidx.compose.material3.Text("How Mirage uses location") },
+            text = { androidx.compose.material3.Text(
+                "Mirage uses precise location to show your real position, start trips and record a real journey you choose. Recording can continue when the screen is off until you stop it. " +
+                "Online searches and routes may send locations and search terms to Mirage and its map services. Simulated positions can affect other apps on this phone. " +
+                "You can skip this request or stop a session using its notification."
+            ) },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    explainLocation = false
+                    permissionLauncher.launch(neededPermissions())
+                }) { androidx.compose.material3.Text("Continue") }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { explainLocation = false }) {
+                    androidx.compose.material3.Text("Skip for now")
+                }
+            }
+        )
     }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -138,7 +158,7 @@ private fun AppRoot(
         onStopService = onStopService,
         onOpenDevSettings = onOpenDevSettings,
         onRequestBattery = onRequestBattery,
-        onRequestPermissions = { permissionLauncher.launch(neededPermissions()) },
+        onRequestPermissions = { if (hasLocPerm) permissionLauncher.launch(neededPermissions()) else explainLocation = true },
         setupChecks = setupChecks,
         hasLocPerm = hasLocPerm,
     )

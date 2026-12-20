@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 
 export const PACKAGE = "com.erikaai.mirage";
 export const PACKS = new Map([
-  ["mirage_routes_4", 4], ["mirage_routes_10", 10], ["mirage_routes_30", 30],
+  ["mirage_routes_4", 4], ["mirage_routes_10", 10],
 ]);
 export const digest = text => createHash("sha256").update(text).digest("hex");
 
@@ -46,9 +46,8 @@ export async function redeem({ db, wallet, publisher, productId, purchaseToken }
       credits: (w.credits ?? 0) + amount,
       places: (w.places ?? 0) + amount / 2,
       geocode: (w.geocode ?? 0) + amount,
-      // Budget one initial directions attempt, two preview/start repeats and
-      // one additional attempt for a technical failure per credit, pooled.
-      directions: (w.directions ?? 0) + 4 * amount,
+      // Two expected calls per leg plus a pooled retry for every two legs.
+      directions: (w.directions ?? 0) + 5 * amount / 2,
     }, { merge: true });
   });
   // Grant first, then consume. A lost response or a failed consume is retriable
@@ -127,6 +126,6 @@ export function completeLeg(w, leg, now) {
   if ((w.credits ?? 0) < leg.count) throw low();
   const recent = Object.fromEntries(Object.entries(w.recent ?? {}).filter(([, item]) => item.until > now));
   if (Object.keys(recent).length >= 250) throw limit("directions");
-  recent[leg.id] = { until: now + 30 * 60_000, repeats: 2 };
+  recent[leg.id] = { until: now + 30 * 60_000, repeats: 1 };
   return { credits: w.credits - leg.count, recent };
 }

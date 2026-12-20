@@ -31,13 +31,13 @@ if (playCheckout) {
 
 android {
     namespace = "com.mirage.spike"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.erikaai.mirage"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         minSdk = 26
-        targetSdk = 34
+        targetSdk = 36
         versionCode = 48
         versionName = "0.20.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
