@@ -1,1 +1,1 @@
-Test how apps handle arrivals, detours and timed stops with GPS simulation
+Simulate GPS routes, add stops mid-trip and replay journeys at up to 10× speed.

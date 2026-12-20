@@ -1,25 +1,26 @@
-Does an arrival alert fire on the right block? Does it fire twice while you wait? With Mirage, you can repeat the trip after a code change without getting back in the car.
+See your trip in motion before you leave home. With Mirage, you can simulate a drive to a trailhead, park for ten minutes and walk a mile out and back, all in one itinerary.
 
-Mirage is a GPS simulator for developers and testers. It uses Android’s mock location setting to send simulated positions to compatible apps on your test phone.
+Plan a day on the map
+Search for a place, drop a pin or pick a saved favorite. Arrange your stops, choose how long to stay at each one and preview the route. Use your voice to enter a place name or type it in.
 
-Start at a single place
-Search for a destination, choose a saved place or drop a pin. Check how your app responds when a test begins inside or outside a location boundary.
+Change plans along the way
+Add a coffee stop while the trip is running. Pause, adjust the pace or change a stop, then carry on. Try a different order or vary the simulated traffic to see how the trip plays out.
 
-Test a moving route
-Choose a start and destination, then preview the route on the map. Switch between driving, cycling and walking. Adjust speed and traffic settings to see how your app handles a slow approach or a quick pass.
+Go from road to trail
+Choose driving, cycling or walking. For a hike, choose a trail, set your parking time and decide how far to go. Mirage can turn around at your chosen distance and follow the trail back.
 
-Build a trip with stops
-Set the order of visits and how long to stay at each stop. Add another stop while a simulation is running, or combine a drive, a parking stop and an out-and-back hike.
+Save a route. Replay a journey.
+Keep favorite places, routes and itineraries ready for next time. Record a simulated trip or, with simulation off, record a real journey. Replay it at 1×, 2×, 5× or 10× speed. Rename or delete recordings on your phone.
 
-Repeat a test
-Save places, routes and itineraries for later. Record a simulated trip, or stop simulation and record a real journey. Replay the recorded positions at 1×, 2×, 5× or 10× speed. You can rename or delete recordings on the phone.
+Show how a trip works
+Walk someone through a day of visits or demonstrate a location-based app. Replay the same approach to a destination to see when an arrival alert appears.
 
-Before you start
-Enable Developer options and select Mirage as the mock location app. Simulated locations can affect other apps on the device. Some apps identify or ignore mock locations. Maps, online search, routing and trail lookups need a network connection. Voice input is optional.
+How GPS simulation works
+Mirage uses Android’s mock location feature to send simulated positions to compatible apps. Enable Developer options and select Mirage as the mock location app. Other apps on the phone may see the simulated position. Some apps ignore it. Use simulation only where permitted and respect the terms of other services.
 
-Tap Stop to end a simulation. End any recording separately with Stop and save. To remove Mirage as the mock location provider, clear the selection in Developer options.
+Maps, online search, routing and trail lookups need an internet connection. Voice input is optional.
 
-Use Mirage only on a test device with apps you own or have permission to test. End simulation and confirm your real location before using the phone for navigation.
+Tap Stop to end simulation. End any recording separately with Stop and save. Clear the mock location selection in Developer options and confirm your real location before relying on the phone for navigation.
 
 Online route packs
 Install Mirage for free. Custom online routes require a one-time credit pack. Choose four or ten route credits. There is no subscription or automatic renewal.
