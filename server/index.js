@@ -1,128 +1,120 @@
-// Mirage API gateway
-//
-// The app never holds a billable Google key. It calls this service with an anonymous
-// install id; the service forwards the request to Google with ITS key, charges the
-// install one credit per call, and echoes the remaining balance in X-Mirage-Credits.
-// Credits are granted for free on first contact and topped up by verified Play purchases.
-//
-// Deploy (Cloud Run):
-//   gcloud run deploy mirage-gateway --source server --region us-central1 \
-//     --set-env-vars GOOGLE_MAPS_KEY=<server-side key>,FREE_CREDITS=200,PLAY_PACKAGE=com.mirage.app
-//   then build the app with MIRAGE_API_BASE=https://mirage-gateway-....run.app
-//
-// Firestore: collection "installs" { credits: number, created: ts, lastSeen: ts }
-//            collection "purchases" { token: docId, installId, productId, credits, ts }
-
+// Mirage gateway. The Play pilot is opt-in and isolated from legacy test installs.
 import express from "express";
-import { Firestore, FieldValue } from "@google-cloud/firestore";
+import { Firestore } from "@google-cloud/firestore";
 import { google } from "googleapis";
+import { PACKAGE, Denied, digest, installID, redeem, directions, hasRoute, reserve, completeLeg } from "./store.mjs";
 
 const KEY = process.env.GOOGLE_MAPS_KEY;
-const FREE_CREDITS = Number(process.env.FREE_CREDITS ?? 200);
-const PLAY_PACKAGE = process.env.PLAY_PACKAGE ?? "com.mirage.app";
-// Credit packs sold in the app (Play product id -> credits). Prices are set in Play Console.
-const PACKS = { credits_500: 500, credits_2500: 2500, credits_10000: 10000 };
-const COST = { directions: 1, geocode: 1, places: 1 };
-
-if (!KEY) { console.error("GOOGLE_MAPS_KEY is required"); process.exit(1); }
-
+if (!KEY) throw new Error("GOOGLE_MAPS_KEY is required");
+const checkoutEnabled = process.env.PLAY_CHECKOUT === "true";
+const legacyGrant = Number(process.env.FREE_CREDITS ?? 200);
+const publisher = checkoutEnabled ? google.androidpublisher({
+  version: "v3",
+  auth: new google.auth.GoogleAuth({ scopes: ["https://www.googleapis.com/auth/androidpublisher"] }),
+}).purchases.products : null;
 const db = new Firestore();
 const app = express();
 app.use(express.json({ limit: "64kb" }));
 
-/** Identify the install and make sure it has an account (with its free credits). */
-async function account(req, res, next) {
-  const id = String(req.get("X-Mirage-Install") ?? "").trim();
-  if (!/^[0-9a-f-]{36}$/i.test(id)) return res.status(401).json({ error: "missing install id" });
-  const ref = db.collection("installs").doc(id);
-  const snap = await ref.get();
-  if (!snap.exists) await ref.set({ credits: FREE_CREDITS, created: FieldValue.serverTimestamp(), lastSeen: FieldValue.serverTimestamp() });
-  else await ref.update({ lastSeen: FieldValue.serverTimestamp() });
-  req.install = ref;
-  next();
-}
-
-/** Atomically charge; 402 when the balance is gone. */
-async function charge(ref, cost) {
-  return db.runTransaction(async (tx) => {
-    const s = await tx.get(ref);
-    const bal = s.get("credits") ?? 0;
-    if (bal < cost) return { ok: false, credits: bal };
-    tx.update(ref, { credits: bal - cost });
-    return { ok: true, credits: bal - cost };
-  });
-}
-
-async function proxy(req, res, kind, build) {
-  const c = await charge(req.install, COST[kind]);
-  res.set("X-Mirage-Credits", String(c.credits));
-  if (!c.ok) return res.status(402).json({ status: "OUT_OF_CREDITS", error_message: "Out of Mirage credits" });
-  const { url, init } = build();
-  const r = await fetch(url, init);
-  res.status(r.status).type("application/json").send(await r.text());
-}
-
-app.get("/v1/credits", account, async (req, res) => {
-  const s = await req.install.get();
-  res.json({ credits: s.get("credits") ?? 0 });
-});
-
-// Same query string the app would send to Google (minus the key).
-app.get("/v1/directions", account, (req, res) =>
-  proxy(req, res, "directions", () => {
-    const q = new URLSearchParams(req.query); q.set("key", KEY);
-    return { url: `https://maps.googleapis.com/maps/api/directions/json?${q}`, init: {} };
-  }));
-
-app.get("/v1/geocode", account, (req, res) =>
-  proxy(req, res, "geocode", () => {
-    const q = new URLSearchParams(req.query); q.set("key", KEY);
-    return { url: `https://maps.googleapis.com/maps/api/geocode/json?${q}`, init: {} };
-  }));
-
-app.post("/v1/places/searchText", account, (req, res) =>
-  proxy(req, res, "places", () => ({
-    url: "https://places.googleapis.com/v1/places:searchText",
-    init: {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Goog-Api-Key": KEY,
-        "X-Goog-FieldMask": req.get("X-Goog-FieldMask") ?? "places.location,places.displayName,places.formattedAddress",
-      },
-      body: JSON.stringify(req.body ?? {}),
-    },
-  })));
-
-/**
- * In-app purchase: the app sends the Play purchase token; we verify it with the Play
- * Developer API (service account with "View financial data" on the Play Console), credit
- * the install once, and acknowledge the purchase.
- */
-app.post("/v1/purchase", account, async (req, res) => {
-  const { productId, purchaseToken } = req.body ?? {};
-  const credits = PACKS[productId];
-  if (!credits || !purchaseToken) return res.status(400).json({ error: "unknown product or missing token" });
-  const seen = db.collection("purchases").doc(purchaseToken);
-  if ((await seen.get()).exists) return res.status(409).json({ error: "already redeemed" });
-
-  const auth = new google.auth.GoogleAuth({ scopes: ["https://www.googleapis.com/auth/androidpublisher"] });
-  const play = google.androidpublisher({ version: "v3", auth });
-  const p = await play.purchases.products.get({ packageName: PLAY_PACKAGE, productId, token: purchaseToken });
-  if (p.data.purchaseState !== 0) return res.status(402).json({ error: "purchase not completed" });
-
-  await db.runTransaction(async (tx) => {
-    tx.set(seen, { installId: req.install.id, productId, credits, ts: FieldValue.serverTimestamp() });
-    tx.update(req.install, { credits: FieldValue.increment(credits) });
-  });
-  if (p.data.acknowledgementState === 0) {
-    await play.purchases.products.acknowledge({ packageName: PLAY_PACKAGE, productId, token: purchaseToken });
+// Express 4 does not automatically pass async exceptions to error handlers.
+const wrap = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+const balance = async ref => (await ref.get()).data()?.credits ?? 0;
+app.use("/v1", wrap(async (req, res, next) => {
+  res.set("Cache-Control", "no-store");
+  const id = installID(req.get("X-Mirage-Install"));
+  if (checkoutEnabled) {
+    req.wallet = db.collection("playWallets").doc(digest(id));
+  } else {
+    req.wallet = db.collection("installs").doc(id);
+    await db.runTransaction(async tx => {
+      if (!(await tx.get(req.wallet)).exists)
+        tx.create(req.wallet, { credits: legacyGrant, created: new Date() });
+    });
   }
-  const s = await req.install.get();
-  res.set("X-Mirage-Credits", String(s.get("credits"))).json({ credits: s.get("credits") });
-});
+  next();
+}));
+
+app.get("/v1/credits", wrap(async (req, res) => {
+  const credits = await balance(req.wallet);
+  res.set("X-Mirage-Credits", String(credits)).json({ credits, checkoutEnabled, packageName: PACKAGE });
+}));
+
+app.post("/v1/purchase", wrap(async (req, res) => {
+  if (!checkoutEnabled) throw new Denied(403, "Purchases are disabled on this gateway.");
+  const { productId, purchaseToken } = req.body ?? {};
+  const result = await redeem({ db, wallet: req.wallet, publisher, productId, purchaseToken });
+  res.set("X-Mirage-Credits", String(result.credits)).json(result);
+}));
+
+async function mutate(ref, change) {
+  return db.runTransaction(async tx => {
+    const w = (await tx.get(ref)).data() ?? {};
+    const { patch, repeat } = change(w, Date.now());
+    if (Object.keys(patch).length) tx.update(ref, patch);
+    return { credits: patch.credits ?? w.credits ?? 0, repeat };
+  });
+}
+
+async function proxy(req, res, kind, path, init = {}, leg = null) {
+  let current = await mutate(req.wallet, (w, now) => {
+    if (checkoutEnabled) return reserve(w, kind, leg, now);
+    if (!(w.credits > 0)) throw new Denied(402, "Out of test credits.");
+    return { patch: { credits: w.credits - 1 } };
+  });
+  res.set("X-Mirage-Credits", String(current.credits));
+  const response = await fetch(path, { ...init, signal: AbortSignal.timeout(9000) });
+  const body = await response.json();
+  if (checkoutEnabled && leg && !current.repeat && response.ok && hasRoute(body, leg.count)) {
+    current = await mutate(req.wallet, (w, now) => ({ patch: completeLeg(w, leg, now) }));
+    res.set("X-Mirage-Credits", String(current.credits));
+  }
+  res.status(response.status).json(body);
+}
+
+app.get("/v1/directions", wrap(async (req, res) => {
+  const leg = checkoutEnabled ? directions(req.query, req.wallet.id) : null;
+  const q = leg?.params ?? new URLSearchParams(req.query);
+  q.set("key", KEY);
+  await proxy(req, res, "directions", "https://maps.googleapis.com/maps/api/directions/json?" + q, {}, leg);
+}));
+
+app.get("/v1/geocode", wrap(async (req, res) => {
+  if (checkoutEnabled && (typeof req.query.address !== "string" || !req.query.address.trim() ||
+      req.query.address.length > 512)) throw new Denied(400, "Enter a valid address.");
+  const q = new URLSearchParams(checkoutEnabled ? { address: req.query.address } : req.query);
+  q.set("key", KEY);
+  await proxy(req, res, "geocode", "https://maps.googleapis.com/maps/api/geocode/json?" + q);
+}));
+
+app.post("/v1/places/searchText", wrap(async (req, res) => {
+  const { textQuery, maxResultCount, locationBias } = req.body ?? {};
+  if (typeof textQuery !== "string" || !textQuery.trim() || textQuery.length > 512)
+    throw new Denied(400, "Enter a valid place.");
+  // Lock the field mask. The client must not be able to request Enterprise fields.
+  await proxy(req, res, "places", "https://places.googleapis.com/v1/places:searchText", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Goog-Api-Key": KEY,
+      "X-Goog-FieldMask": "places.id,places.location,places.displayName,places.formattedAddress,places.addressComponents",
+    },
+    body: JSON.stringify({ textQuery, maxResultCount, locationBias }),
+  });
+}));
 
 app.get("/healthz", (_req, res) => res.send("ok"));
-
-const port = process.env.PORT || 8080;
-app.listen(port, () => console.log(`mirage-gateway listening on ${port}`));
+app.use((err, req, res, _next) => {
+  // Never return or log raw upstream exceptions, tokens, request URLs or keys.
+  const known = err instanceof Denied;
+  const code = known ? err.status : err.type === "entity.parse.failed" ? 400 : 503;
+  const message = known ? err.message : "Could not process this request. Please try again.";
+  if (code === 402 && req.wallet) {
+    // A multi-leg request can fail even though a smaller balance remains.
+    return balance(req.wallet).catch(() => null).then(n => {
+      if (n != null) res.set("X-Mirage-Credits", String(n));
+      res.status(code).json({ status: "OUT_OF_CREDITS", error_message: message, error: { message } });
+    });
+  }
+  res.status(code).json({ status: "REQUEST_DENIED", error_message: message, error: { message } });
+});
+app.listen(process.env.PORT || 8080, () => console.log("Mirage gateway ready"));

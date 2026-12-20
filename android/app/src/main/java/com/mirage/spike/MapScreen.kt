@@ -241,6 +241,10 @@ fun MapScreen(
     var follow by remember { mutableStateOf(true) }
     val live = status.running && !planning
     var showSetup by remember { mutableStateOf(false) }
+    var showStore by rememberSaveable { mutableStateOf(false) }
+    val store = rememberRouteStore(vm.api)
+    val routeBalance by CreditsState.credits.collectAsState()
+    val storeLabel = if (BuildConfig.PLAY_CHECKOUT) MirageCatalog.balanceLabel(routeBalance) else "Route packs & voice"
     var showAudit by rememberSaveable { mutableStateOf(false) }
     var showSaved by remember { mutableStateOf(false) }
     var plannerPinPick by remember { mutableStateOf<String?>(null) }
@@ -443,6 +447,14 @@ fun MapScreen(
             onRequestPermissions()
             vm.error = "Grant location permission, then tap Start again"
         }
+    }
+    val openStore: () -> Unit = {
+        focus.clearFocus()
+        keyboard?.hide()
+        showPlannerSettings = false
+        showLiveDetails = false
+        showSetup = false
+        showStore = true
     }
     val actions = SimActions(
         enabled = plannerInputReady,
@@ -1127,6 +1139,17 @@ fun MapScreen(
                 vm.notice?.let {Text(it,style=MaterialTheme.typography.bodySmall)}
                 TripRecovery.failure?.let {Text(it,color=RED)}
                 vm.error?.let { Text(it,color=RED);TextButton(onClick={vm.clearError()}){Text("Dismiss")}}
+                if (BuildConfig.PLAY_CHECKOUT && !keyboardSearch) {
+                    val count = when (vm.planMode) {
+                        PlanMode.ITINERARY -> vm.stops.count { it.mode != TravelMode.FLY }
+                        PlanMode.ROUTE -> if (vm.mode != TravelMode.FLY && vm.dest != null) 1 else 0
+                        PlanMode.SNAP -> 0
+                    }
+                    TextButton(onClick = openStore, modifier = Modifier.testTag("refillPlanner")) {
+                        val cost = if (count > 0) " · up to $count " + (if (count == 1) "credit" else "credits") else ""
+                        Text(storeLabel + cost)
+                    }
+                }
                 PrimaryAction(vm, false, actions, Modifier.testTag("plannerPrimary"))
                 if (!keyboardSearch) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     TextButton(onClick = {
@@ -1191,6 +1214,7 @@ fun MapScreen(
     ) {
         Column(Modifier.fillMaxWidth().heightIn(max = maxSheet * 1.6f).verticalScroll(rememberScrollState()).padding(16.dp)) {
             Text("Trip settings", style = MaterialTheme.typography.titleLarge)
+            TextButton(onClick = openStore, modifier = Modifier.testTag("plannerStore")) { Text(storeLabel) }
             val target=if(vm.planMode==PlanMode.ITINERARY)vm.stops.lastOrNull() else null
             target?.let {Text("Arrival settings for ${it.name}")}
             ArrivalActivityPicker(target?.arrivalActivity ?: vm.arrivalActivity) {
@@ -1234,6 +1258,7 @@ fun MapScreen(
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     locationOutputIssue(status)?.let { Text(it, color = RED) }
+                    TextButton(onClick = openStore, modifier = Modifier.testTag("liveStore")) { Text(storeLabel) }
                     TextButton(onClick = { showLiveDetails = false; showSetup = true }) { Text("Setup and output checks") }
                     Row {
                         TextButton(onClick = { follow = true; goTo(LatLng(status.lat, status.lng)); showLiveDetails = false }) { Text("Follow location") }
@@ -1301,6 +1326,7 @@ fun MapScreen(
             onDismiss = { vm.dwellEditIndex = null },
         )
     }
+    if (showStore) RouteStoreSheet(store, routeBalance) { showStore = false }
     if (showSetup) {
         val checks = remember { setupChecks() }
         SetupDialog(
@@ -1311,6 +1337,8 @@ fun MapScreen(
             initialKey = keyStore.userKey,
             onSaveKey = saveKey,
             onDismiss = { showSetup = false },
+            onStore = openStore,
+            storeLabel = storeLabel,
             onCarHelp = { showSetup = false; focus.clearFocus(); keyboard?.hide(); showCarHelp = true },
             onDev = onOpenDevSettings,
             onPerms = onRequestPermissions,
@@ -1668,7 +1696,7 @@ private fun PrimaryAction(vm: MirageViewModel, running: Boolean, a: SimActions, 
                 },
                 modifier = modifier, onClick = a.start,
             )
-            vm.dest != null -> BigButton(if (fly) "Plot flight" else "Get route", icon = null, modifier = modifier, onClick = a.getRoute)
+            vm.dest != null -> BigButton(if (fly) "Plot flight" else if (BuildConfig.PLAY_CHECKOUT) "Get route · up to 1 credit" else "Get route", icon = null, modifier = modifier, onClick = a.getRoute)
             else -> BigButton("Set Start and End above", enabled = false, icon = null, modifier = modifier, onClick = {})
         }
     }
@@ -1698,6 +1726,8 @@ private fun SetupDialog(
     checks: SetupChecks,
     hasKey: Boolean,
     initialKey: String,
+    onStore: () -> Unit,
+    storeLabel: String,
     onSaveKey: (String) -> Unit,
     onDismiss: () -> Unit,
     onDev: () -> Unit,
@@ -1716,6 +1746,7 @@ private fun SetupDialog(
                     .imePadding().verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                OutlinedButton(onClick = onStore, modifier = Modifier.fillMaxWidth().testTag("setupStore")) { Text(storeLabel) }
                 TextButton(onClick = onDiagnostics, modifier = Modifier.testTag("setupDiagnostics")) { Text("Interaction audit") }
                 TextButton(onClick = onCarHelp, modifier = Modifier.testTag("setupCarHelp")) { Text("Android Auto & Wi-Fi") }
                 Text("One-time device setup. Each step shows its current state.", fontSize = 12.sp, color = MUTED)
@@ -1744,7 +1775,8 @@ private fun SetupDialog(
                 val credits by CreditsState.credits.collectAsState(context = kotlinx.coroutines.Dispatchers.Main.immediate)
                 if (vm.api.mode == ApiConfig.Mode.HOSTED) {
                     Text(
-                        "Mirage hosted · " + (if (credits >= 0) "$credits credits left" else "credits shown after the first search"),
+                        if (BuildConfig.PLAY_CHECKOUT) "Online routing · Use Search to look up places" else
+                            "Mirage hosted · " + (if (credits >= 0) "$credits credits left" else "credits shown after the first search"),
                         fontSize = 12.sp, color = GREEN,
                     )
                 } else {
@@ -2118,4 +2150,3 @@ private fun armStatic(at: LatLng?, name: String, cfg: ApiConfig, arrival: com.mi
 
 private fun LatLng.toG() = GLatLng(lat, lng)
 private fun GLatLng.toE() = LatLng(latitude, longitude)
-

@@ -514,7 +514,8 @@ class MirageViewModel(
                 AuditDetails(source = AuditSource.SAVED_PLACE, localMatches = savedPlaceSuggestions.size))
         }
         lastLocalAudit = localAudit.takeIf { q.isNotEmpty() }
-        if (q.length < 2 || !hasKey) return
+        // In the metered pilot, keep typed suggestions local until the user submits.
+        if (q.length < 2 || !hasKey || (BuildConfig.PLAY_CHECKOUT && debounce)) return
         val serial = searchSerial
         val field = activeField
         suggestBusy = true
@@ -1394,4 +1395,3 @@ fun fmtDuration(sec: Double): String {
     val h = mins / 60; val m = mins % 60
     return if (m == 0) "$h h" else "$h h $m min"
 }
-

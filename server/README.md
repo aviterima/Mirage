@@ -1,51 +1,41 @@
-# Mirage API gateway
+# Mirage gateway and Android purchase pilot
 
-Users should never have to create a Google Cloud key. This small service holds **your**
-Google Maps key on the server, forwards the app's Directions / Geocoding / Places requests
-to Google, and meters them as **credits per install**. New installs get free credits;
-credit packs are sold in the app through Google Play Billing and verified here.
+The server keeps the Google web-service key out of the Android client. The map display uses a separate Android Maps SDK key restricted to the app’s package and signing certificate. Use a test environment with Google Cloud billing limits and server-side API restrictions. Keep credentials in a managed secret store.
 
-The app is already built for it: set `MIRAGE_API_BASE` at build time and every request
-goes through the gateway with an anonymous install id; the remaining balance comes back
-in the `X-Mirage-Credits` header and is shown in Setup.
+## Operating modes
 
-## What you need (one-time, ~1 hour)
+- **Existing test gateway**. When `PLAY_CHECKOUT` is unset, the old `installs` collection and the per-request debit remain in use. The default test grant is 200 requests per installation. Purchases are disabled. Keep this environment private.
+- **Play pilot**. Set `PLAY_CHECKOUT=true` only on a separate, isolated license-testing deployment. New wallets have zero credits. Balances in `playWallets` never inherit test credits. Use only Play license testers and test payment instruments. The switch enables the actual Play verification and consumption paths. Do not turn it on for the public release.
 
-1. **A Google Cloud project** with billing, and one API key with **Application
-   restrictions: None** and API restrictions: Directions API, Geocoding API, Places API
-   (New). This key lives only on the server.
-2. **A second key for the map tiles**, restricted to *Android apps* (package
-   `com.mirage.app` + your signing SHA-1) and to the Maps SDK for Android. This one is
-   embedded in the app build (`MAPS_API_KEY`) — it is free of charge and useless outside
-   your signed app.
-3. **Firestore** (Native mode) in the same project.
-4. **Deploy** (Cloud Run, source deploy):
+The pilot requires Firestore, a service identity permitted to verify and consume purchases in the Android Publisher API, and an HTTPS deployment. Set `GOOGLE_MAPS_KEY` for an existing project enabled for Directions (Legacy), Geocoding and Places (New). A new Cloud project requires migration to the Routes API first. Configure Android with its own restricted Maps SDK key, the HTTPS `MIRAGE_API_BASE` and the matching checkout build flag. For Google Play use `com.erikaai.mirage` and the Play signing certificate.
 
-   ```bash
-   gcloud run deploy mirage-gateway --source server --region us-central1 --allow-unauthenticated \
-     --set-env-vars GOOGLE_MAPS_KEY=AIza...,FREE_CREDITS=200,PLAY_PACKAGE=com.mirage.app
-   ```
+## Purchase contract
 
-5. **Build the app** with `MIRAGE_API_BASE=https://mirage-gateway-xxxx-uc.a.run.app`
-   (a GitHub Actions secret or variable). Users then need no key at all.
+The app sends its UUID in `X-Mirage-Install`. For each purchase it also sets Play’s obfuscated account ID to the lowercase SHA-256 hex digest of the UTF-8 lowercase UUID. This binds a token to its original installation during the pilot. An installation UUID alone is not authenticated identity.
 
-## Selling credits
+- `GET /v1/credits` returns `credits`, `checkoutEnabled` and `packageName`. Require a positive readiness flag and matching package before starting checkout.
+- `POST /v1/purchase` takes JSON fields `productId` and `purchaseToken`. The server accepts only `mirage_routes_4`, `mirage_routes_10` and `mirage_routes_30`. Set them up as single-quantity consumable one-time products. No assistant entitlement is available in this pilot.
+- A verified purchase atomically writes a token-hash receipt and adds credits once, then calls Google Play to consume the purchase for repeat sales. A retry with the same token and account completes a missed consumption step or returns the current balance. Treat only `verified: true` with a numeric `credits` balance as confirmed. Refresh unconsumed purchases on reconnect. Never grant credits locally.
+- Responses from the map proxy include the `X-Mirage-Credits` balance when available. A 402 means insufficient credits for the request. A 429 means a pooled service limit was reached. Display the returned message and offer pins or saved places when search allowance runs out.
 
-- In Play Console create in-app products `credits_500`, `credits_2500`, `credits_10000`
-  with your prices. The mapping to credits is in `index.js` (`PACKS`).
-- Give the Cloud Run service account **View financial data** in Play Console → Users and
-  permissions, so `/v1/purchase` can verify and acknowledge tokens.
-- The app side (Play Billing client + a "Buy credits" button in Setup) is the next step
-  and only makes sense once the Play listing and products exist.
+## What a test pack covers
 
-## Endpoints
+A successful new directions response costs one credit per leg, including when requested for a preview. A request with two intermediate stops uses three credits. The gateway accepts up to ten intermediate stops per request. Standard driving requests omit live traffic. A matching route identified by normalized origin, destination, waypoints, travel mode and transit preference can be requested up to twice more in the following 30 minutes without another credit, including after the balance reaches zero. A later calculation can cost credits again. The short-term deduplication ledger stores request digests and counters, never route responses. Expired entries are pruned on the next successful new debit.
 
-| Method | Path | Notes |
-|---|---|---|
-| GET | `/v1/credits` | balance for the install |
-| GET | `/v1/directions?…` | same query as Google Directions, no key |
-| GET | `/v1/geocode?…` | same query as Google Geocoding, no key |
-| POST | `/v1/places/searchText` | same body as Places API (New) Text Search |
-| POST | `/v1/purchase` | `{productId, purchaseToken}` → credits |
+The pilot limits all external attempts, including failures. A failed calculation spends no route credit. Search and lookup requests require a positive balance and spend no route credits.
 
-Every request needs `X-Mirage-Install: <uuid>`; 402 means the install is out of credits.
+| Product | Legs | Place searches | Address lookups | Directions attempts |
+| --- | ---: | ---: | ---: | ---: |
+| mirage_routes_4 | 4 | 2 | 4 | 16 |
+| mirage_routes_10 | 10 | 5 | 10 | 40 |
+| mirage_routes_30 | 30 | 15 | 30 | 120 |
+
+Each allowance pools across purchases. The attempts allowance includes initial calculations, duplicate requests and retries. Exhausted attempts may need support even when route credits remain. Before paid release, meter real costs, add authenticated support and recovery, and remove any possibility of stranding paid credits after technical failures.
+
+## Tests and release conditions
+
+Run `node --check server/index.js` and `node --test server/store.test.mjs` from the repository root with Node 20 or newer. The tests use an in-memory transaction fixture. They make no actual purchases or Maps requests. Run integration tests with Firestore, Play license testers and the real Android app before marketing any paid feature.
+
+Before public sales, add a stable authenticated customer account, purchase recovery across devices, anti-abuse controls, automated retry for outstanding consumption, and reconciliation of refunds, revocations and voided purchases. Exclude coordinate-bearing request URLs and billing tokens from logs. Validate the current limits and Maps licensing against the customer-facing offer. The prototype does not implement full account restoration or guarantee a particular gross margin.
+
+Google references include [purchase verification](https://developer.android.com/google/play/billing/security), [purchase state](https://developers.google.com/android-publisher/api-ref/rest/v3/purchases.products) and [consumption](https://developers.google.com/android-publisher/api-ref/rest/v3/purchases.products/consume).

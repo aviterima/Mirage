@@ -57,6 +57,8 @@ class GooglePlaces(
             CreditsState.report(resp.header(ApiConfig.CREDITS_HEADER))
             val body = resp.body?.string().orEmpty()
             if (resp.code == 402) throw PlacesException("Out of Mirage credits — top up in Setup")
+            if (resp.code == 429 && cfg.mode == ApiConfig.Mode.HOSTED)
+                throw PlacesException("Search limit reached. Choose a saved place or drop a pin.")
             if (!resp.isSuccessful) {
                 val msg = runCatching { JSONObject(body).getJSONObject("error").getString("message") }.getOrNull()
                 throw PlacesException(msg ?: "Places error ${resp.code}")

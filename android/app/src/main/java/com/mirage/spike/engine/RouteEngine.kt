@@ -44,6 +44,7 @@ class GoogleDirectionsRouteEngine(
             CreditsState.report(resp.header(ApiConfig.CREDITS_HEADER))
             val body = resp.body?.string() ?: throw RouteException("Empty Directions response")
             if (resp.code == 402) throw RouteException("Out of Mirage credits — top up in Setup")
+            if (resp.code == 429 && cfg.mode == ApiConfig.Mode.HOSTED) throw RouteException("Route request limit reached. Check Route packs in Setup.")
             if (!resp.isSuccessful) throw RouteException("Directions HTTP ${resp.code}")
             parseDirections(body, transit = spec.mode == TravelMode.TRANSIT)
         }

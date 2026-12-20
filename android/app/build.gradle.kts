@@ -21,18 +21,27 @@ val mapsApiKey: String = run {
 val experimentalLanguageModel = providers.gradleProperty("experimentalLanguageModel")
     .map { it == "true" }.getOrElse(false)
 
+// Enabled only for an explicitly configured Play test build. Never default to live sales.
+val playCheckout = providers.gradleProperty("playCheckout").orNull == "true"
+if (playCheckout) {
+    require(System.getenv("MIRAGE_API_BASE")?.startsWith("https://") == true) {
+        "The Play test build needs an HTTPS Mirage gateway"
+    }
+}
+
 android {
     namespace = "com.mirage.spike"
-    compileSdk = 34
+    compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.mirage.app"
+        applicationId = "com.erikaai.mirage"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         minSdk = 26
         targetSdk = 34
-        versionCode = 47
+        versionCode = 48
         versionName = "0.20.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField("boolean", "PLAY_CHECKOUT", playCheckout.toString())
         manifestPlaceholders["MAPS_API_KEY"] = mapsApiKey
         buildConfigField("String", "MAPS_API_KEY", "\"$mapsApiKey\"")
         buildConfigField("boolean", "EXPERIMENTAL_LANGUAGE_MODEL", experimentalLanguageModel.toString())
@@ -88,6 +97,7 @@ kotlin {
 }
 
 dependencies {
+    implementation("com.android.billingclient:billing:8.3.0")
     // Pinned mobile runtime. Both arm64-v8a and x86_64 are supplied by this AAR.
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.18.0")
     implementation("net.java.dev.jna:jna:5.18.1@aar")
@@ -164,4 +174,3 @@ android.sourceSets.getByName("main").assets.srcDir(voiceAssets)
 tasks.configureEach {
     if (name.startsWith("merge") && name.endsWith("Assets")) dependsOn(prepareVoiceModel)
 }
-
