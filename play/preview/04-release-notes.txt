@@ -1,0 +1,1 @@
+Try a short route, add a timed stop and review the route pack screen. Purchases are disabled in this preview. Simulation needs Android Developer options and mock location setup.

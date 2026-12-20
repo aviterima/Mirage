@@ -27,3 +27,5 @@ Install Mirage for free. Custom online routes require a one-time credit pack. Ch
 One credit covers one successfully calculated online leg from one stop to the next, including a route preview. A round trip with one destination normally uses two credits. A changed route or a later recalculation can use more. Pausing and resuming do not spend credits.
 
 The four-credit pack includes two online place searches and four address lookups. The ten-credit pack includes five online place searches and ten address lookups. You can also drop a pin or choose a saved place. See Route packs & voice in Settings for the balance and limits.
+
+One repeat of the same route within 30 minutes uses no extra credit. Packs allow 10 or 25 total directions requests respectively, including repeats and failed attempts. A failed calculation does not spend a route credit. If you reach the request limit with credits left, contact support.
