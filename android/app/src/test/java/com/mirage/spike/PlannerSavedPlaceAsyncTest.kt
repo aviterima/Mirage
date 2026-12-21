@@ -32,13 +32,19 @@ class PlannerSavedPlaceAsyncTest {
     @Before fun setup() { Dispatchers.setMain(UnconfinedTestDispatcher()); MockState.reset() }
     @After fun cleanup() { MockState.reset(); Dispatchers.resetMain() }
 
-    @Test fun hostedTypingStaysLocalUntilSearchIsSubmitted() = runTest {
+    @Test fun hostedTypingStaysLocalUntilSearchIsSubmitted() =
+        checkExplicitSearch(ApiConfig("https://example.invalid", "", "test-install"))
+
+    @Test fun directPlayTypingStaysLocalUntilSearchIsSubmitted() =
+        checkExplicitSearch(ApiConfig.directRelease("fixture", "test-install", "example.fixture", byteArrayOf(1)))
+
+    private fun checkExplicitSearch(config: ApiConfig) = runTest {
         val queries = mutableListOf<String>()
         val vm = MirageViewModel(placeSearch = { _, query, _ ->
             queries.add(query)
             emptyList()
         }).apply {
-            configureApi(ApiConfig("https://example.invalid", "", "test-install"))
+            configureApi(config)
             attachStore(InMemoryScenarioStore().apply { save(listOf(home)) })
         }
         vm.editLocationQuery(Field.END, "Home", null)
@@ -49,6 +55,16 @@ class PlannerSavedPlaceAsyncTest {
         vm.search("Home") {}
         advanceUntilIdle()
         assertEquals(listOf("Home"), queries)
+        MockState.update { it.copy(running = true, lat = quickReal.lat, lng = quickReal.lng) }
+        vm.continuation.begin()
+        vm.continuation.query("Home")
+        advanceUntilIdle()
+        assertEquals(listOf("home"), vm.continuation.savedPlaceMatches.map { it.id })
+        assertEquals(listOf("Home"), queries)
+        vm.continuation.query("Home", immediate = true)
+        advanceUntilIdle()
+        assertEquals(listOf("Home", "Home"), queries)
+        vm.continuation.cancel()
     }
 
     @Test fun remoteFailureDoesNotObscureSelectableSavedHome() = runTest {

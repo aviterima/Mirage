@@ -351,7 +351,7 @@ fun MapScreen(
     }
     LaunchedEffect(Unit) {
         vm.attachStore(PrefsScenarioStore(context))
-        vm.configureApi(ApiConfig(BuildConfig.MIRAGE_API_BASE, keyStore.userKey.ifBlank { BuildConfig.MAPS_API_KEY }, keyStore.installId))
+        vm.configureApi(ApiConfig.forInstalledApp(context, keyStore.userKey, keyStore.installId))
     }
     // Automation: commands arrive from adb via MainActivity → CommandBus.
     if (BuildConfig.DEBUG) LaunchedEffect(Unit) {
@@ -364,7 +364,7 @@ fun MapScreen(
     }
     val saveKey: (String) -> Unit = { k ->
         keyStore.userKey = k
-        vm.configureApi(ApiConfig(BuildConfig.MIRAGE_API_BASE, k.ifBlank { BuildConfig.MAPS_API_KEY }, keyStore.installId))
+        vm.configureApi(ApiConfig.forInstalledApp(context, k, keyStore.installId))
         if (vm.hasKey) vm.testKey()
     }
 
@@ -1845,7 +1845,8 @@ private fun SetupDialog(
                         fontSize = 11.sp, color = MUTED,
                     )
                 } else {
-                    Text(if (hasKey) "Online search and routing configured" else "Online search and routing unavailable")
+                    Text(if (hasKey) "Use Search to send a place to Google. Routes and address lookups also use Google Maps."
+                        else "Online search and routing unavailable")
                 }
                 if (BuildConfig.DEBUG) {
                     HorizontalDivider()

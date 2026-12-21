@@ -48,12 +48,11 @@ class GooglePlaces(
 
         val req = Request.Builder()
             .url(cfg.placesSearchUrl())
-            .apply { cfg.headers(places = true).forEach { (k, v) -> addHeader(k, v) } }
             .addHeader("X-Goog-FieldMask", "places.id,places.location,places.displayName,places.formattedAddress,places.addressComponents")
             .post(payload.toString().toRequestBody(jsonType))
             .build()
 
-        client.newCall(req).execute().use { resp ->
+        cfg.newMapCall(client, req, places = true).execute().use { resp ->
             CreditsState.report(resp.header(ApiConfig.CREDITS_HEADER))
             val body = resp.body?.string().orEmpty()
             if (resp.code == 402) throw PlacesException("Online allowance used. Saved places and pins remain available.")

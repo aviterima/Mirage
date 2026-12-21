@@ -39,8 +39,8 @@ class GoogleDirectionsRouteEngine(
             "origin=${enc(origin)}&destination=${enc(dest)}$waypoints&mode=${spec.mode.apiValue}$transitExtra"
         )
 
-        val request = Request.Builder().url(url).apply { cfg.headers().forEach { (k, v) -> addHeader(k, v) } }.build()
-        client.newCall(request).execute().use { resp ->
+        val request = Request.Builder().url(url).build()
+        cfg.newMapCall(client, request).execute().use { resp ->
             CreditsState.report(resp.header(ApiConfig.CREDITS_HEADER))
             val body = resp.body?.string() ?: throw RouteException("Empty Directions response")
             if (resp.code == 402) throw RouteException("Online allowance used. Saved places and pins remain available.")

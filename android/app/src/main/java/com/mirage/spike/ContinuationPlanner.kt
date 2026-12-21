@@ -189,7 +189,8 @@ class ContinuationPlanner(private val vm: MirageViewModel, private val scope: Co
         serial++; val generation = serial
         searchJob?.cancel(); previewJob?.cancel()
         val q = text.trim()
-        val searchOnline = d.source == DestinationSource.SEARCH && q.length >= 2 && vm.hasKey
+        val searchOnline = d.source == DestinationSource.SEARCH && q.length >= 2 && vm.hasKey &&
+            (immediate || vm.api.remoteTypeahead)
         state = d.copy(query = text, hits = emptyList(), searching = searchOnline,
             stops = emptyList(), title = "", summary = "", savedOrigin = null, adaptedRealStart = false,
             points = emptyList(), ready = false, previewBusy = false, error = null)

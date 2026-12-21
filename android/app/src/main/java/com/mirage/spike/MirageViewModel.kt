@@ -215,7 +215,8 @@ class MirageViewModel(
     }
 
     // ---- API access: built-in key, the user's own key, or Mirage's hosted gateway -------
-    var api by mutableStateOf(ApiConfig(BuildConfig.MIRAGE_API_BASE, BuildConfig.MAPS_API_KEY, ""))
+    // Release requests wait for the installed app's signing identity or hosted configuration.
+    var api by mutableStateOf(if (BuildConfig.DEBUG) ApiConfig(BuildConfig.MIRAGE_API_BASE, BuildConfig.MAPS_API_KEY, "") else ApiConfig.NONE)
         private set
     private var routeEngine = GoogleDirectionsRouteEngine(api)
     private var geocoder = GoogleGeocoder(api)
@@ -514,8 +515,8 @@ class MirageViewModel(
                 AuditDetails(source = AuditSource.SAVED_PLACE, localMatches = savedPlaceSuggestions.size))
         }
         lastLocalAudit = localAudit.takeIf { q.isNotEmpty() }
-        // The free gateway also meters requests. Match saved places locally until Search.
-        if (q.length < 2 || !hasKey || (api.mode == ApiConfig.Mode.HOSTED && debounce)) return
+        // Keep typing local in Play and hosted builds. Search explicitly submits the text.
+        if (q.length < 2 || !hasKey || (debounce && !api.remoteTypeahead)) return
         val serial = searchSerial
         val field = activeField
         suggestBusy = true

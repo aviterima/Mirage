@@ -1,0 +1,104 @@
+name: Private Android preview bundle
+on:
+  push:
+    branches: ["codex/mirage-play-store-0200"]
+    paths: [".github/workflows/play-private-bundle.yml"]
+permissions:
+  contents: read
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 32
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Validate one-time transport certificate
+        run: |
+          cat > "$RUNNER_TEMP/recipient.pem" <<'CERT'
+          -----BEGIN CERTIFICATE-----
+          MIIEPzCCAqegAwIBAgIUbH+rFfLcNvXR4eAOICmu72O7AdQwDQYJKoZIhvcNAQEL
+          BQAwLzEtMCsGA1UEAwwkTWlyYWdlIHByaXZhdGUgdGVzdCBidW5kbGUgdHJhbnNw
+          b3J0MB4XDTI2MTIyMTAxMTUyM1oXDTI2MTIyNDAxMTUyM1owLzEtMCsGA1UEAwwk
+          TWlyYWdlIHByaXZhdGUgdGVzdCBidW5kbGUgdHJhbnNwb3J0MIIBojANBgkqhkiG
+          9w0BAQEFAAOCAY8AMIIBigKCAYEAwI/CqR0QURlEp3bEDonWvBCYw9G/2I/PXuP5
+          8omGHuv4QTkNgICZ8JpwX7AfX6T8zRnrjgDhd+/zrdIxgA9yPmYTjyxnrFinDU4v
+          wQYwtME+6cVxgJ6bbJcZsnvGhiz/9jJtA2epswECyoArzyvVv64TV+y1IZfxeX/Y
+          1AtcGGmU2ToZBo5qQwZ/OC8shD81PwvcVCN5vtqfXT4FP0g28SVY1NxhHEhlElDN
+          y8RUi3/oT2bTRwAImGfPf29FCvWnTb9kULjiFHKI1xW/LkhK9Q1rSW5bSnZ57jf/
+          vSs08Tz0Ldvzc/e5PHJXpb/QdZVRwG0dE0mgxHNPN0Be+8EG7Tuc6WSbZa5p2BZR
+          WXGY1G7ekcxHYpHqp+15QKIvFdQrCJEoYnKudh/ah55sFoGS6NQh4dIBku4eQYxi
+          sE11rKcJmA29CSrUAb3gqxAPbFyT9cvStJ8rBHEO/uCnym3H/EfSnNiLrNz8SuUT
+          Gxd0nfSo+2oM7s1KdsFJQVjNwMQtAgMBAAGjUzBRMB0GA1UdDgQWBBTO7HBsW2mM
+          s8eRawTN0+AsUFROQDAfBgNVHSMEGDAWgBTO7HBsW2mMs8eRawTN0+AsUFROQDAP
+          BgNVHRMBAf8EBTADAQH/MA0GCSqGSIb3DQEBCwUAA4IBgQC9v0YS89866q+WjEso
+          m3fki/Nw2T/R54Gs9fkRP7JIw1Vv4w8Fbqt7oM2ydO0mNtHR937NZvRIiCQuPxSf
+          Ks3XLNiJVuZzDYwqsDrjTia+FzoRY+SWhOscmHINb5iM94U1AVG66vln94txZ/Lv
+          RNXBnvnqXjnVtlu1blECZPxV9flDFJdkGsYLzidBmSEScN+pogLL+OSmGLoIgAzK
+          /kacPeyqW5xURVOWJYegr16ZT9yU+JZ62K7zTi1PCnzq8ddi6kqH1ENXPoA/LcMr
+          BUNMlJL3eg6wI7mKY/eLzwvz49/WPVR/AIZLNHS1OBx0REj6Bag9Wh+ASfaR55Lb
+          gwFwS5v7gCKJfT9E2hx0v2PvNW88RIBv8WSHIba1np4Hu9DMzRpmq6OnL5M+hb6h
+          i5htGLDtUa75UN9lkgQKwxB7c2w1OW1QMcQEeZW6uefwvM2AIZfhsnAmwKo1RbCY
+          6ax7CKkJ77DcbO5wQv6oeJcQLS44iuBOibTO/IAO7X7rwTY=
+          -----END CERTIFICATE-----
+          CERT
+          openssl x509 -in "$RUNNER_TEMP/recipient.pem" -checkend 3600 -noout
+      - name: Build Mirage directly with the existing Android Maps configuration
+        working-directory: android
+        env:
+          MAPS_API_KEY: ${{ secrets.MAPS_API_KEY }}
+          MIRAGE_API_BASE: ""
+        run: |
+          set -eu
+          test -n "$MAPS_API_KEY"
+          test ! -e local.properties
+          bash gradlew --no-daemon -PexperimentalLanguageModel=false -PplayCheckout=false :app:bundleRelease
+      - name: Validate and seal the app bundle for private signing
+        working-directory: android
+        run: |
+          set -eu
+          umask 077
+          bundle=app/build/outputs/bundle/release/app-release.aab
+          python3 ../play/check-preview.py "$bundle"
+          config=app/build/generated/source/buildConfig/release/com/mirage/spike/BuildConfig.java
+          grep -Fq 'String MIRAGE_API_BASE = "";' "$config"
+          grep -Eq 'String MAPS_API_KEY = "[^"]+";' "$config"
+          # Only the encrypted artifact leaves the runner. Never upload an APK, key,
+          # local.properties, Gradle cache or generated BuildConfig in this job.
+          mkdir "$RUNNER_TEMP/sealed"
+          openssl cms -encrypt -binary -aes-256-gcm -in "$bundle" -outform DER \
+            -out "$RUNNER_TEMP/preview.cms" "$RUNNER_TEMP/recipient.pem"
+          split -b 24M -d "$RUNNER_TEMP/preview.cms" "$RUNNER_TEMP/sealed/preview.cms."
+          test "$(find "$RUNNER_TEMP/sealed" -type f | wc -l)" -eq 4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mirage-encrypted-preview-00
+          path: ${{ runner.temp }}/sealed/preview.cms.00
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mirage-encrypted-preview-01
+          path: ${{ runner.temp }}/sealed/preview.cms.01
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mirage-encrypted-preview-02
+          path: ${{ runner.temp }}/sealed/preview.cms.02
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mirage-encrypted-preview-03
+          path: ${{ runner.temp }}/sealed/preview.cms.03
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
