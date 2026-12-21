@@ -328,9 +328,7 @@ fun MapScreen(
         }
     }
     pendingDictation?.let { field ->
-        PermissionExplanation(
-            title = "Use the microphone?",
-            message = "Mirage turns speech into text on this device. A search or route can send those words to ErikaAI and map providers. Tap Done speaking to finish, or skip and type instead.",
+        MicrophoneExplanation(
             onContinue = { pendingDictation = null; requestDictation(field) },
             onSkip = { pendingDictation = null },
         )
@@ -422,7 +420,7 @@ fun MapScreen(
                 }
             }
         } else if (explicit) {
-            onRequestPermissions()
+            vm.error = "Location permission is needed — tap ⚙ to grant it"
         }
     }
     // On first load (and once permission is granted), start from where the phone really is.
@@ -792,7 +790,7 @@ fun MapScreen(
                 if (real == null) vm.error = "Real location unknown — it is captured before a simulation starts"
                 else applyLocation(real)
             } else if (!hasLocPerm) {
-                onRequestPermissions()
+                vm.error = "Location permission is needed — tap ⚙ to grant it"
             } else {
                 val request = locationRequest
                 val before = vm.capturePlanner()

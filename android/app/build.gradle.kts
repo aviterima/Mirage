@@ -51,7 +51,7 @@ android {
 
     // Android tooling may choose a different default user directory on CI.
     // Bind signing explicitly to the key restored and pinned by the workflow.
-    if (System.getenv("GITHUB_ACTIONS") == "true") {
+    if (System.getenv("GITHUB_ACTIONS") == "true" && System.getenv("MIRAGE_ISOLATED_TEST_ONLY") != "true") {
         signingConfigs.getByName("debug") {
             storeFile = file(System.getenv("HOME") + "/.android/debug.keystore")
             storePassword = "android"

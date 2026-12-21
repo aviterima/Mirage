@@ -49,7 +49,7 @@ class AuditUiAcceptanceTest {
             aliases = listOf(privateAlias))
         PrefsScenarioStore(context).save(listOf(home))
         listOf("ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION", "POST_NOTIFICATIONS").forEach {
-            device.executeShellCommand("pm grant com.mirage.app android.permission.$it")
+            device.executeShellCommand("pm grant ${BuildConfig.APPLICATION_ID} android.permission.$it")
         }
         device.executeShellCommand("am force-stop com.google.android.apps.nexuslauncher")
         AuditTrail.initialize(context)
@@ -82,7 +82,7 @@ class AuditUiAcceptanceTest {
 
     private fun screenshot(name: String) {
         compose.waitForIdle(); device.waitForIdle()
-        assertEquals("No system dialog may cover the app", "com.mirage.app", device.currentPackageName)
+        assertEquals("No system dialog may cover the app", BuildConfig.APPLICATION_ID, device.currentPackageName)
         device.executeShellCommand("mkdir -p /sdcard/Download/mirage-acceptance")
         device.executeShellCommand("screencap -p /sdcard/Download/mirage-acceptance/$name.png")
     }

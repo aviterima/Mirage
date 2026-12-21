@@ -15,6 +15,9 @@ concurrency:
 jobs:
   validate:
     runs-on: ubuntu-latest
+    # No signing secrets or deployable APKs. Let AGP sign the disposable test APK locally.
+    env:
+      MIRAGE_ISOLATED_TEST_ONLY: "true"
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4

@@ -3,7 +3,6 @@ package com.mirage.spike
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -43,6 +42,7 @@ private fun RecordingsSheet(onDismiss: () -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var pendingSource by rememberSaveable { mutableStateOf<String?>(null) }
+    var explainSource by remember { mutableStateOf<TrackSource?>(null) }
     var renaming by remember { mutableStateOf<TrackSummary?>(null) }
     var deleting by remember { mutableStateOf<TrackSummary?>(null) }
     var replaying by remember { mutableStateOf<TrackSummary?>(null) }
@@ -67,13 +67,9 @@ private fun RecordingsSheet(onDismiss: () -> Unit) {
     }
     val requestRecording: (TrackSource) -> Unit = { source ->
         error = null
-        pendingSource = source.name
-        val requested = buildList {
-            add(Manifest.permission.ACCESS_FINE_LOCATION); add(Manifest.permission.ACCESS_COARSE_LOCATION)
-            if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
-        }.filter { ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED }
-        if (requested.isEmpty()) { pendingSource = null; begin(source) }
-        else permissions.launch(requested.toTypedArray())
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
+            begin(source)
+        } else explainSource = source
     }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         RecordingsContent(tracks, state, simulation.running || simulation.starting, busy, error,
@@ -84,6 +80,19 @@ private fun RecordingsSheet(onDismiss: () -> Unit) {
             },
             onRename = { renaming = it }, onDelete = { deleting = it },
             onReplay = { replayScale = 1.0; replaying = it }, onDismiss = onDismiss)
+    }
+    explainSource?.let { source ->
+        val track = if (source == TrackSource.REAL) "your real journey" else "the simulated positions"
+        PermissionExplanation(
+            title = "Allow location and start recording?",
+            message = "Mirage needs precise location to record $track. It saves the timed track on your phone, even when you switch apps or lock the screen. Open Recordings and tap Stop and save to finish. Replaying a track may share its positions with other apps.",
+            onContinue = {
+                explainSource = null
+                pendingSource = source.name
+                permissions.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+            },
+            onSkip = { explainSource = null },
+        )
     }
     renaming?.let { track ->
         var name by remember(track.id) { mutableStateOf(track.name) }
@@ -151,7 +160,7 @@ internal fun RecordingsContent(
     Column(Modifier.fillMaxWidth().fillMaxHeight(0.85f).imePadding().navigationBarsPadding().padding(16.dp)
         .testTag("recordingsLibrary"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Recordings", style = MaterialTheme.typography.titleLarge)
-        Text("Saved on this device. Recording continues when you close this list.", style = MaterialTheme.typography.bodySmall)
+        Text("Saved on this device. Recording continues with the screen off until you tap Stop and save.", style = MaterialTheme.typography.bodySmall)
         (error ?: state.error)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         if (state.starting || state.finishing) LinearProgressIndicator(Modifier.fillMaxWidth())
         val active = state.active

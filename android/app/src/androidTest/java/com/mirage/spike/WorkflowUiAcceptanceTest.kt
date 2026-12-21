@@ -41,10 +41,10 @@ class WorkflowUiAcceptanceTest {
                 SavedStop("Second", 33.7, -112.2, 30, TravelMode.DRIVE, 45f),
                 SavedStop("Third", 33.8, -112.3, 45, TravelMode.BIKE, 12f)))
         PrefsScenarioStore(context).save(listOf(home, office, route, itinerary))
-        device.executeShellCommand("pm grant com.mirage.app android.permission.ACCESS_FINE_LOCATION")
-        device.executeShellCommand("pm grant com.mirage.app android.permission.ACCESS_COARSE_LOCATION")
-        device.executeShellCommand("pm grant com.mirage.app android.permission.POST_NOTIFICATIONS")
-        device.executeShellCommand("appops set com.mirage.app android:mock_location allow")
+        device.executeShellCommand("pm grant ${BuildConfig.APPLICATION_ID} android.permission.ACCESS_FINE_LOCATION")
+        device.executeShellCommand("pm grant ${BuildConfig.APPLICATION_ID} android.permission.ACCESS_COARSE_LOCATION")
+        device.executeShellCommand("pm grant ${BuildConfig.APPLICATION_ID} android.permission.POST_NOTIFICATIONS")
+        device.executeShellCommand("appops set ${BuildConfig.APPLICATION_ID} android:mock_location allow")
         device.executeShellCommand("am force-stop com.google.android.apps.nexuslauncher")
         activity = ActivityScenario.launch(MainActivity::class.java)
         compose.waitUntil(15_000) {
@@ -62,7 +62,7 @@ class WorkflowUiAcceptanceTest {
     private fun screenshot(name: String) {
         compose.waitForIdle()
         device.waitForIdle()
-        assertEquals("No system dialog may cover the app", "com.mirage.app", device.currentPackageName)
+        assertEquals("No system dialog may cover the app", BuildConfig.APPLICATION_ID, device.currentPackageName)
         device.executeShellCommand("mkdir -p /sdcard/Download/mirage-acceptance")
         device.executeShellCommand("screencap -p /sdcard/Download/mirage-acceptance/" + name + ".png")
     }

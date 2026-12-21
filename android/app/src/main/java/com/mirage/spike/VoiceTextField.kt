@@ -153,7 +153,8 @@ fun VoiceTextField(
             }
         }
     }
-    val beginRecording = {
+    var explainMicrophone by remember(fieldKey) { mutableStateOf(false) }
+    val requestRecording: () -> Unit = {
         revision++; reviewJob?.cancel(); interpreting = false
         FieldSpeech.setReviewing(fieldKey, false)
         message = ""; reviewError = false
@@ -163,6 +164,17 @@ fun VoiceTextField(
         val id = FieldSpeech.begin(fieldKey, sensitive, prefix = if (needsReview && !sensitive) currentValue.trim() else "")
         if (ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) launchRecording(id)
         else { permissionRequest = id; permission.launch(Manifest.permission.RECORD_AUDIO) }
+    }
+    val beginRecording: () -> Unit = {
+        if (ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            requestRecording()
+        } else explainMicrophone = true
+    }
+    if (explainMicrophone) {
+        MicrophoneExplanation(
+            onContinue = { explainMicrophone = false; requestRecording() },
+            onSkip = { explainMicrophone = false },
+        )
     }
 
     LaunchedEffect(fieldKey) {

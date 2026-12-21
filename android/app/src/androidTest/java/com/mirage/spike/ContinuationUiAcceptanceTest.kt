@@ -39,9 +39,9 @@ class ContinuationUiAcceptanceTest {
                 SavedStop("Fixture Cafe", cafe.lat, cafe.lng, 23, TravelMode.FLY, 550f)))
         PrefsScenarioStore(context).save(listOf(h, o, route, itinerary))
         listOf("ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION", "POST_NOTIFICATIONS").forEach {
-            device.executeShellCommand("pm grant com.mirage.app android.permission.$it")
+            device.executeShellCommand("pm grant ${BuildConfig.APPLICATION_ID} android.permission.$it")
         }
-        device.executeShellCommand("appops set com.mirage.app android:mock_location allow")
+        device.executeShellCommand("appops set ${BuildConfig.APPLICATION_ID} android:mock_location allow")
         activity = ActivityScenario.launch(MainActivity::class.java)
         compose.waitUntil(15_000) { compose.onAllNodesWithContentDescription("Saved plans").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithContentDescription("Saved plans").performClick()

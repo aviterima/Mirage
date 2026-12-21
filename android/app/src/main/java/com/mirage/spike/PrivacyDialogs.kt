@@ -30,6 +30,16 @@ internal fun PermissionExplanation(
 }
 
 @Composable
+internal fun MicrophoneExplanation(onContinue: () -> Unit, onSkip: () -> Unit) {
+    PermissionExplanation(
+        title = "Use the microphone?",
+        message = "Mirage turns speech into text on this device. A search or route can send those words to ErikaAI and map providers. Tap Done speaking to finish, or skip and type instead.",
+        onContinue = onContinue,
+        onSkip = onSkip,
+    )
+}
+
+@Composable
 internal fun MiragePrivacyDialog(onClose: () -> Unit) {
     val assets = LocalContext.current.assets
     val policy = remember(assets) {

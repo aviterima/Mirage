@@ -32,6 +32,25 @@ class PlannerSavedPlaceAsyncTest {
     @Before fun setup() { Dispatchers.setMain(UnconfinedTestDispatcher()); MockState.reset() }
     @After fun cleanup() { MockState.reset(); Dispatchers.resetMain() }
 
+    @Test fun hostedTypingStaysLocalUntilSearchIsSubmitted() = runTest {
+        val queries = mutableListOf<String>()
+        val vm = MirageViewModel(placeSearch = { _, query, _ ->
+            queries.add(query)
+            emptyList()
+        }).apply {
+            configureApi(ApiConfig("https://example.invalid", "", "test-install"))
+            attachStore(InMemoryScenarioStore().apply { save(listOf(home)) })
+        }
+        vm.editLocationQuery(Field.END, "Home", null)
+        advanceUntilIdle()
+        assertTrue(queries.isEmpty())
+        assertFalse(vm.suggestBusy)
+        assertEquals(listOf("home"), vm.savedPlaceSuggestions.map { it.id })
+        vm.search("Home") {}
+        advanceUntilIdle()
+        assertEquals(listOf("Home"), queries)
+    }
+
     @Test fun remoteFailureDoesNotObscureSelectableSavedHome() = runTest {
         var calls = 0
         val vm = MirageViewModel { _, _, _ ->
