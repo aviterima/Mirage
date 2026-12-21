@@ -37,6 +37,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Check free preview script syntax
         run: bash -n play/assemble-preview.sh
+      - name: Check Android Maps restrictions offline
+        run: python3 -B -m unittest discover -s play -p 'test_*.py' -v
       - name: Check server metering and checkout isolation
         run: node --test server/store.test.mjs
       - name: Build unsigned validation bundle without credentials

@@ -19,7 +19,10 @@ case "${MIRAGE_DIRECT_PREVIEW-0}" in
       exit 1
     }
     export MIRAGE_API_BASE=""
-    echo "Direct preview uses the existing Google Maps quota. Verify key restrictions before distribution."
+    [[ "${MIRAGE_VERIFY_DIRECT_ACCESS:-}" == "1" ]] || {
+      echo "Direct signing requires MIRAGE_VERIFY_DIRECT_ACCESS=1 for up to six live Maps requests. Verify quota first." >&2
+      exit 1
+    }
     ;;
   0)
     : "${MIRAGE_API_BASE:?Set an HTTPS test gateway or explicitly choose MIRAGE_DIRECT_PREVIEW=1}"
@@ -60,6 +63,9 @@ bash ./gradlew --no-daemon -PplayCheckout=false -PexperimentalLanguageModel=fals
 input="$output/app-release.aab"
 [[ -s "$input" ]] || { echo "Missing release bundle." >&2; exit 1; }
 python3 ../play/check-preview.py "$input"
+if [[ "${MIRAGE_DIRECT_PREVIEW-0}" == 1 ]]; then
+  python3 ../play/check-maps-access.py --private-live-check
+fi
 work="$(mktemp -d "$output/sign.XXXXXXXX")"
 trap 'rm -f "$work/pilot.aab"; rmdir "$work"' EXIT
 jarsigner -keystore "$MIRAGE_UPLOAD_KEYSTORE" -signedjar "$work/pilot.aab" "$input" "$MIRAGE_UPLOAD_ALIAS"

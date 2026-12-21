@@ -23,10 +23,20 @@ Use the shared title and short description with the files in `preview/`. Purchas
 
 Use a private machine with a full checkout, Android SDK 36, JDK 17 and Python 3. Export `MIRAGE_UPLOAD_KEYSTORE` as the absolute path of the upload keystore outside the repository, `MIRAGE_UPLOAD_ALIAS` as its alias and `MIRAGE_PLAY_MAPS_API_KEY` as the separate Android-restricted Play credential. Build 49 keeps the 0.20.0 version name. Leave `MAPS_API_KEY` unset on the release machine. It is reserved for local debug builds. Automated checks run with empty Maps credentials and no installer export on the Play branch. Choose one routing mode before running `bash play/assemble-preview.sh`.
 
-- **Direct preview** — Export `MIRAGE_DIRECT_PREVIEW=1` and unset `MIRAGE_API_BASE`. Mirage uses the existing Google project for the map and web requests. No Mirage gateway or per-install credit meter is active. Requests can incur Google charges even though the test is free for volunteers.
+- **Direct preview** — Export `MIRAGE_DIRECT_PREVIEW=1` and unset `MIRAGE_API_BASE`. Mirage uses the existing Google project for the map and web requests. No Mirage gateway or per-install credit meter is active. Requests can incur Google charges even though the test is free for volunteers. After checking the existing quotas, set `MIRAGE_VERIFY_DIRECT_ACCESS=1` to allow up to six requests before signing. Each of the three web services must accept the Play package and signing fingerprint and explicitly reject a different package. The check stops on an ambiguous response. A subsequent Play install is still needed to test map display and real device behavior.
 - **Hosted preview** — Unset `MIRAGE_DIRECT_PREVIEW` or set it to `0`. Export `MIRAGE_API_BASE` as the HTTPS URL of an existing test gateway configured for free access. The Android key supplies map tiles. Keep the separate web service key on the gateway.
 
 The script rejects conflicting settings and checks the compiled configuration. The signing tool prompts locally. Never commit secrets or distribute the keystore. The script stops before upload.
+
+### Provision the dedicated key
+
+On a trusted owner machine or Google Cloud Shell, review `play/setup_play_key.py` and run `python3 -I play/setup_play_key.py PROJECT_ID --setup` from the repository root. Replace PROJECT_ID with the existing Maps project's ID. This helper checks for already enabled services, creates a separate key with Android and API restrictions in a single operation, then verifies them. It leaves the older credential unchanged. It targets the Play signing certificate for the initial Galaxy test.
+
+If GitHub CLI is already signed in with repository access, the helper saves the key as `MIRAGE_PLAY_MAPS_API_KEY` using standard input. Otherwise it gives private transfer instructions. Use `--cloud-only` instead of `--setup` to always handle the transfer yourself. Do not run multiple setups at once. Confirm the key's restrictions and usage in Google Cloud before the live checks.
+
+### Check access
+
+Run `python3 -B -m unittest discover -s play -p 'test_*.py'` to exercise the verification script offline. No secret or network access is needed. Never place key values in commands, source, screenshots or reports. The optional live check reads only the dedicated Play key from the environment. See [Google Maps guidance on direct requests](https://developers.google.com/maps/api-security-best-practices#secure_direct_mobile_web_service_calls). Identity headers can be copied, so keep the direct trial limited. Plan for authenticated routing and metering before paid service.
 
 ### Check before distribution
 
