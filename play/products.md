@@ -21,7 +21,7 @@ Use the shared title and short description with the files in `preview/`. Purchas
 
 ### Build the free preview
 
-Use a private machine with a full checkout, Android SDK 36, JDK 17 and Python 3. Export `MIRAGE_UPLOAD_KEYSTORE` as the absolute path of the upload keystore outside the repository, `MIRAGE_UPLOAD_ALIAS` as its alias and `MAPS_API_KEY` as the restricted Android Maps key. Choose one routing mode before running `bash play/assemble-preview.sh`.
+Use a private machine with a full checkout, Android SDK 36, JDK 17 and Python 3. Export `MIRAGE_UPLOAD_KEYSTORE` as the absolute path of the upload keystore outside the repository, `MIRAGE_UPLOAD_ALIAS` as its alias and `MIRAGE_PLAY_MAPS_API_KEY` as the separate Android-restricted Play credential. Build 49 keeps the 0.20.0 version name. Leave `MAPS_API_KEY` unset on the release machine. It is reserved for local debug builds. Automated checks run with empty Maps credentials and no installer export on the Play branch. Choose one routing mode before running `bash play/assemble-preview.sh`.
 
 - **Direct preview** — Export `MIRAGE_DIRECT_PREVIEW=1` and unset `MIRAGE_API_BASE`. Mirage uses the existing Google project for the map and web requests. No Mirage gateway or per-install credit meter is active. Requests can incur Google charges even though the test is free for volunteers.
 - **Hosted preview** — Unset `MIRAGE_DIRECT_PREVIEW` or set it to `0`. Export `MIRAGE_API_BASE` as the HTTPS URL of an existing test gateway configured for free access. The Android key supplies map tiles. Keep the separate web service key on the gateway.
@@ -30,7 +30,7 @@ The script rejects conflicting settings and checks the compiled configuration. T
 
 ### Check before distribution
 
-1. Verify the upload certificate on the bundle. In Google Cloud, check that the Android key allows `com.erikaai.mirage` with the SHA-1 of the **Play app signing certificate** for installed APKs. The upload certificate serves a separate purpose.
+1. Review usage of the original key and migrate existing installs before retiring it. Avoid changing restrictions on a shared key without checking active clients. Verify the upload certificate on the bundle. In Google Cloud, check that the Android key allows `com.erikaai.mirage` with the SHA-1 of the **Play app signing certificate** for installed APKs. The upload certificate serves a separate purpose.
 2. Limit the key to Maps SDK for Android and, for direct mode only, the required Directions, Geocoding and Places (New) APIs. Confirm that existing quota limits cover the test. Leave paid services and quota increases off.
 3. For direct mode, verify that each web endpoint enforces the Android package and signer restrictions. A successful map display alone cannot establish this. If enforcement is missing or uncertain, hold distribution and use a protected gateway when available. Never relax key restrictions to make a route work.
 4. In an internal test, verify the Play-installed package on a phone. Check map display, place search, address lookup, route planning without payment, and restoration of the real location after Stop before recruiting volunteers.

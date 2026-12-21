@@ -1,5 +1,7 @@
 """Validate release assets, flags and native alignment before signing or distributing."""
 import hashlib
+import os
+import re
 from pathlib import Path
 import struct
 import sys
@@ -13,10 +15,22 @@ bundle = Path(sys.argv[1])
 root = Path(__file__).resolve().parents[1]
 config = (root / 'android/app/build/generated/source/buildConfig/release/com/mirage/spike/BuildConfig.java').read_text()
 for expected in ('APPLICATION_ID = "com.erikaai.mirage";', 'VERSION_NAME = "0.20.0";',
-                 'VERSION_CODE = 48;', 'PLAY_CHECKOUT = false;', 'EXPERIMENTAL_LANGUAGE_MODEL = false;'):
+                 'VERSION_CODE = 49;', 'PLAY_CHECKOUT = false;', 'EXPERIMENTAL_LANGUAGE_MODEL = false;'):
     require(expected in config, f'Missing expected flag: {expected}')
+isolated = os.environ.get('MIRAGE_ISOLATED_TEST_ONLY') == 'true'
+play_key = os.environ.get('MIRAGE_PLAY_MAPS_API_KEY', '')
+gateway = os.environ.get('MIRAGE_API_BASE', '')
+if isolated:
+    require(not play_key and not gateway and not os.environ.get('MAPS_API_KEY'), 'Validation must run without credentials')
+else:
+    require(re.fullmatch(r'AIza[0-9A-Za-z_-]{35}', play_key), 'Missing or malformed Play Maps credential')
+    require(play_key != os.environ.get('MAPS_API_KEY'), 'The legacy key is not a release credential')
+require(f'String MAPS_API_KEY = "{play_key}";' in config, 'Wrong key in release configuration')
+require(f'String MIRAGE_API_BASE = "{gateway}";' in config, 'Wrong routing mode in release configuration')
 with ZipFile(bundle) as archive:
     manifest = archive.read('base/manifest/AndroidManifest.xml')
+    key_entries = re.findall(rb'AIza[A-Za-z0-9_-]{35}', manifest)
+    require(key_entries == ([] if isolated else [play_key.encode()]), 'Unexpected Maps configuration in bundle manifest')
     for forbidden in [b'com.google.android.gms.permission.AD_ID', b'android.permission.ACCESS_BACKGROUND_LOCATION',
                       b'android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS']:
         require(forbidden not in manifest, 'Unexpected permission: ' + forbidden.decode())

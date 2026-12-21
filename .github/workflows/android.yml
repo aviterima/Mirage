@@ -19,7 +19,41 @@ permissions:
   contents: write
 
 jobs:
+  # Keep the legacy, permanent installer workflow on its original branch.
+  # All Play development and pull request checks use disposable credentials.
+  test:
+    if: github.ref != 'refs/heads/main' || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      MIRAGE_ISOLATED_TEST_ONLY: "true"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build and test debug without any deployment credentials
+        working-directory: android
+        run: |
+          bash gradlew --no-daemon -PexperimentalLanguageModel=false :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
+          config=app/build/generated/source/buildConfig/debug/com/mirage/spike/BuildConfig.java
+          grep -Fq 'String MAPS_API_KEY = "";' "$config"
+          grep -Fq 'String MIRAGE_API_BASE = "";' "$config"
+      - name: Keep unit test results only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-report
+          path: android/app/build/test-results/testDebugUnitTest/*.xml
+          if-no-files-found: warn
+          retention-days: 5
+
   build:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     env:
       MAPS_API_KEY: ${{ secrets.MAPS_API_KEY }}

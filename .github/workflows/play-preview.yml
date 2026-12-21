@@ -25,10 +25,10 @@ jobs:
           persist-credentials: false
       - name: Check configuration presence without using keys
         env:
-          HAS_SDK_KEY: ${{ secrets.MAPS_API_KEY != '' }}
+          HAS_SDK_KEY: ${{ secrets.MIRAGE_PLAY_MAPS_API_KEY != '' }}
           HAS_HTTPS_GATEWAY: ${{ startsWith(vars.MIRAGE_API_BASE, 'https://') }}
         run: |
-          echo "Maps SDK key configured = $HAS_SDK_KEY"
+          echo "Dedicated Play key configured = $HAS_SDK_KEY"
           echo "HTTPS gateway configured = $HAS_HTTPS_GATEWAY"
       - uses: actions/setup-java@v4
         with:
@@ -51,6 +51,17 @@ jobs:
       - name: Run release lint and unit tests
         working-directory: android
         run: bash gradlew --no-daemon -PexperimentalLanguageModel=false -PplayCheckout=false :app:lintRelease :app:testReleaseUnitTest
+      - name: Record release test counts
+        working-directory: android
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+          suites = [ET.parse(p).getroot() for p in Path("app/build/test-results/testReleaseUnitTest").glob("*.xml")]
+          assert suites, "Expected test results"
+          for field in ("tests","failures","errors","skipped"):
+              print("Release", field, sum(int(s.get(field,0)) for s in suites))
+          PY
       # Release signing stays on the private machine. Do not export a validation build.
       - name: Check validation build isolation
         working-directory: android

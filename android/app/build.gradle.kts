@@ -8,14 +8,33 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-// Google Maps Platform key: read from local.properties (MAPS_API_KEY=...) or env.
-// The app builds without it; the map/routing/search come alive once it is set.
-val mapsApiKey: String = run {
+// The legacy configuration is for local debug builds only. Never fall back to
+// the previous install's credential for an APK distributed through Play.
+val isolatedTest = providers.environmentVariable("MIRAGE_ISOLATED_TEST_ONLY").orNull == "true"
+val debugMapsKey = if (isolatedTest) "" else run {
     val props = Properties()
     val f = rootProject.file("local.properties")
     if (f.exists()) f.inputStream().use { props.load(it) }
     props.getProperty("MAPS_API_KEY") ?: System.getenv("MAPS_API_KEY") ?: ""
 }
+
+val playMapsKey = if (isolatedTest) "" else
+    providers.environmentVariable("MIRAGE_PLAY_MAPS_API_KEY").orNull.orEmpty()
+
+// An offline validation bundle has empty credentials and must stay on its runner.
+val validatePlayMaps by tasks.registering {
+    doLast {
+        if (!isolatedTest) {
+            require(playMapsKey.matches(Regex("AIza[A-Za-z0-9_-]{35}"))) {
+                "Set the dedicated, restricted MIRAGE_PLAY_MAPS_API_KEY for Play releases."
+            }
+            require(playMapsKey != debugMapsKey) {
+                "The Play and legacy debug Maps keys must be separate."
+            }
+        }
+    }
+}
+tasks.matching { it.name == "preReleaseBuild" }.configureEach { dependsOn(validatePlayMaps) }
 
 // A deliberate developer-only experiment. Normal APKs use bundled dictation/manual editing.
 val experimentalLanguageModel = providers.gradleProperty("experimentalLanguageModel")
@@ -38,12 +57,10 @@ android {
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         minSdk = 26
         targetSdk = 36
-        versionCode = 48
+        versionCode = 49
         versionName = "0.20.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("boolean", "PLAY_CHECKOUT", playCheckout.toString())
-        manifestPlaceholders["MAPS_API_KEY"] = mapsApiKey
-        buildConfigField("String", "MAPS_API_KEY", "\"$mapsApiKey\"")
         buildConfigField("boolean", "EXPERIMENTAL_LANGUAGE_MODEL", experimentalLanguageModel.toString())
         // Optional: Mirage's own API gateway (holds the Google key server-side, meters credits).
         buildConfigField("String", "MIRAGE_API_BASE", "\"${System.getenv("MIRAGE_API_BASE") ?: ""}\"")
@@ -61,7 +78,13 @@ android {
     }
 
     buildTypes {
+        debug {
+            manifestPlaceholders["MAPS_API_KEY"] = debugMapsKey
+            buildConfigField("String", "MAPS_API_KEY", "\"$debugMapsKey\"")
+        }
         release {
+            manifestPlaceholders["MAPS_API_KEY"] = playMapsKey
+            buildConfigField("String", "MAPS_API_KEY", "\"$playMapsKey\"")
             isMinifyEnabled = false
         }
     }
