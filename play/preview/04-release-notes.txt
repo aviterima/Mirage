@@ -1,1 +1,3 @@
-Try a short route, add a timed stop and review the route pack screen. Purchases are disabled in this preview. Simulation needs Android Developer options and mock location setup.
+Plan a route, add a stop while it runs, and replay a saved journey. Try voice input or type a destination and tap Search. This test is free. Example route packs cannot be purchased.
+
+To simulate a location, select Mirage as the mock location app in Android Developer options. Tap Stop and confirm your real location when finished.
