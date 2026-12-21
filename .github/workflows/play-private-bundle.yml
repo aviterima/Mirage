@@ -53,14 +53,42 @@ jobs:
         run: |
           test "$DEDICATED" = true || { echo 'Set a distinct Play key before running the private build.'; exit 1; }
           python3 -B -m unittest discover -s play -p 'test_*.py'
-      - name: Require the correct Play package and a denial for another package
+      - name: Check the pasted credential and require Android restrictions
         env:
-          MIRAGE_PLAY_MAPS_API_KEY: ${{ secrets.MIRAGE_PLAY_MAPS_API_KEY }}
-        run: python3 -B play/check-maps-access.py --private-live-check
+          PLAY_INPUT: ${{ secrets.MIRAGE_PLAY_MAPS_API_KEY }}
+          OLD_INPUT: ${{ secrets.MAPS_API_KEY }}
+        run: |
+          set -eu
+          python3 -B - <<'PYTHON'
+          import os, re, subprocess, sys
+          raw = os.environ.pop("PLAY_INPUT")
+          old = os.environ.pop("OLD_INPUT")
+          def clean(value):
+              return "".join(value.split()).removeprefix("keyString:").strip("'\"")
+          key = clean(raw)
+          if not re.fullmatch(r"AIza[A-Za-z0-9_-]{35}",key):
+              if key.startswith("AIza"):
+                  issue = "incomplete selection" if len(key) < 39 else "extra text or invalid characters"
+              elif "AIza" in key:
+                  issue = "surrounding terminal text"
+              else:
+                  issue = "not a recognized Maps key"
+              sys.exit("Credential check stopped before network requests - " + issue)
+          if key == clean(old):
+              sys.exit("Credential check stopped before network requests - legacy key")
+          if key != raw:
+              print("::add-mask::" + key, flush=True)
+              print("Pasted formatting removed for this run only.")
+          os.environ["MIRAGE_PLAY_MAPS_API_KEY"] = key
+          rc = subprocess.call([sys.executable,"-B","play/check-maps-access.py","--private-live-check"])
+          if rc:
+              sys.exit(rc)
+          with open(os.environ["GITHUB_ENV"],"a") as stream:
+              print("MIRAGE_PLAY_MAPS_API_KEY=" + key, file=stream)
+          PYTHON
       - name: Build the free Mirage 49 preview using the Play credential
         working-directory: android
         env:
-          MIRAGE_PLAY_MAPS_API_KEY: ${{ secrets.MIRAGE_PLAY_MAPS_API_KEY }}
           MIRAGE_API_BASE: ""
         run: |
           set -eu
@@ -69,7 +97,6 @@ jobs:
           bash gradlew --no-daemon -PexperimentalLanguageModel=false -PplayCheckout=false :app:bundleRelease
       - name: Validate and seal the app bundle for private signing
         env:
-          MIRAGE_PLAY_MAPS_API_KEY: ${{ secrets.MIRAGE_PLAY_MAPS_API_KEY }}
           MIRAGE_API_BASE: ""
         working-directory: android
         run: |
