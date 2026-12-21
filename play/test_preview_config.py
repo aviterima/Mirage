@@ -75,6 +75,34 @@ String MIRAGE_API_BASE = "";
         self.assertNotEqual(self.check(env, version=48), 0)
         self.assertNotEqual(self.check(env, checkout="true"), 0)
 
+    def test_private_assembly_handles_only_unambiguous_mobile_pastes(self):
+        key = self.root / "fake.p12"
+        key.touch()
+        # Stop inside a fake Gradle. No network requests or signing operations.
+        (self.root / "android/gradlew").write_text(
+            '[[ "$MIRAGE_PLAY_MAPS_API_KEY" == "' + FAKE_PLAY + '" ]] || exit 42\nexit 43\n')
+        signer = self.root / "jarsigner"
+        signer.write_text("#!/bin/sh\nexit 44\n")
+        signer.chmod(0o700)
+        env = {"PATH": str(self.root) + os.pathsep + os.defpath,
+               "MIRAGE_UPLOAD_KEYSTORE": str(key), "MIRAGE_UPLOAD_ALIAS": "test",
+               "MIRAGE_DIRECT_PREVIEW": "1", "MIRAGE_VERIFY_DIRECT_ACCESS": "1"}
+        wrapped = FAKE_PLAY[:19] + "\r\n  " + FAKE_PLAY[19:]
+        for value in (FAKE_PLAY, wrapped, 'keyString: "' + wrapped + '"', "'" + FAKE_PLAY + "'"):
+            result = subprocess.run(["bash", "-x", self.play / "assemble-preview.sh"],
+                                    capture_output=True, text=True,
+                                    env={**env, "MIRAGE_PLAY_MAPS_API_KEY": value})
+            self.assertNotIn(FAKE_PLAY, result.stdout + result.stderr)
+            self.assertEqual(result.returncode, 43)
+        for value in (FAKE_PLAY[:-1], FAKE_PLAY + FAKE_DEBUG, FAKE_PLAY + "'", "extra " + FAKE_PLAY):
+            result = subprocess.run(["bash", "-x", self.play / "assemble-preview.sh"],
+                                    capture_output=True, text=True,
+                                    env={**env, "MIRAGE_PLAY_MAPS_API_KEY": value})
+            self.assertIn("Invalid Play Maps key format", result.stderr)
+            for secret in (FAKE_PLAY, FAKE_DEBUG):
+                self.assertNotIn(secret, result.stdout + result.stderr)
+            self.assertEqual(result.returncode, 1)
+
     def test_no_live_requests_without_opt_in_and_no_signing_after_denial(self):
         # Fake build and access endpoints. No SDK, keystore, network or signing tools used.
         key = self.root / "fake.p12"

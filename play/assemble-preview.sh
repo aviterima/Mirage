@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Run from a private release machine with a JDK, Android SDK and full checkout.
 # The JDK asks for passwords directly. Do not pass them as arguments.
+# A mobile paste may include the Cloud Shell label or a wrapped line. Never
+# trace the normalized credential, including when launched with bash -x.
+set +x
 set -euo pipefail
 umask 077
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
@@ -54,6 +57,19 @@ PY
 esac
 [[ "${MIRAGE_ISOLATED_TEST_ONLY:-}" != true ]] || { echo "Never sign a validation bundle." >&2; exit 1; }
 [[ -z "${MAPS_API_KEY:-}" ]] || { echo "Unset the legacy debug credential before signing." >&2; exit 1; }
+# Normalize in memory before both Gradle and the release checks. A malformed
+# paste must fail before any build or Maps request. Do not extract a key from
+# arbitrary terminal output, accept multiple keys or change the stored secret.
+MIRAGE_PLAY_MAPS_API_KEY="$(python3 -I - <<'PY'
+import os, re
+value = "".join(os.environ["MIRAGE_PLAY_MAPS_API_KEY"].split())
+match = re.fullmatch(r"""(?:keyString:)?(['"]?)(AIza[A-Za-z0-9_-]{35})\1""", value)
+if not match:
+    raise SystemExit("Invalid Play Maps key format. Supply only the dedicated Android key.")
+print(match.group(2))
+PY
+)"
+export MIRAGE_PLAY_MAPS_API_KEY
 command -v jarsigner >/dev/null || { echo "Install a full JDK with jarsigner." >&2; exit 1; }
 output=app/build/outputs/bundle/release
 target="$output/mirage-closed-preview.aab"
