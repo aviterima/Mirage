@@ -91,12 +91,10 @@ jobs:
               reasons = set(d.get("reason") for d in details if isinstance(d, dict))
           except Exception:
               sys.exit("Places diagnostic transport error")
-          print("Diagnostic HTTP", code, "denied", err.get("status") == "PERMISSION_DENIED",
-                "android reason", "API_KEY_ANDROID_APP_BLOCKED" in reasons,
-                "has details", bool(details), "has text", bool(msg),
-                "mentions Android", "android" in msg, "mentions package", "invalid.example.unapproved" in msg,
-                "blocked", "blocked" in msg, "not authorized", "not authorized" in msg,
-                "android blocked text", "requests from this android client application" in msg and "blocked" in msg,
-                "unauthorized", "unauthorized" in msg, "app restriction", "restriction" in msg)
-          print("Diagnostic only. No release generated.")
+          categories = [r for r in reasons if isinstance(r,str) and re.fullmatch(
+              r"(?:API_KEY|CLIENT|SERVICE|CONSUMER|ACCESS|PROJECT|CREDENTIAL|BILLING|RESOURCE|LOCATION|IP|PERMISSION|REQUEST|AUTH|RATE|USER|ORG|SECURITY|IAM|QUOTA|UNAUTHENTICATED|RESOURCE|GCP)_[A-Z_]{2,65}", r)]
+          print("Diagnostic HTTP", code, "PERMISSION_DENIED", err.get("status") == "PERMISSION_DENIED",
+                "Reason codes", sorted(categories),
+                "ErrorInfo", any(d.get("@type","").endswith("google.rpc.ErrorInfo") for d in details),
+                "categories", [w for w in ("referer","referrer","credential","forbidden","denied","api key","has not been used","quota","not allowed","invalid","not permitted","authorization","service","permission","application","certificate","project","identity","billing","caller","disabled","unauthenticated") if w in msg])
           PYTHON
