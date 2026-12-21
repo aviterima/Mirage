@@ -1,0 +1,48 @@
+name: Play preview checks
+
+on:
+  push:
+    branches: ["codex/mirage-play-store-0200"]
+    paths: ["android/**", "play/**", "server/**", ".github/workflows/play-preview.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: preview-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check configuration presence without using keys
+        env:
+          HAS_SDK_KEY: ${{ secrets.MAPS_API_KEY != '' }}
+          HAS_HTTPS_GATEWAY: ${{ startsWith(vars.MIRAGE_API_BASE, 'https://') }}
+        run: |
+          echo "Maps SDK key configured = $HAS_SDK_KEY"
+          echo "HTTPS gateway configured = $HAS_HTTPS_GATEWAY"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Check server metering and checkout isolation
+        run: node --test server/store.test.mjs
+      - name: Build unsigned validation bundle without credentials
+        working-directory: android
+        run: |
+          bash gradlew --no-daemon -PexperimentalLanguageModel=false -PplayCheckout=false :app:bundleRelease :app:assembleDebugAndroidTest
+      - name: Inspect the test bundle
+        working-directory: android
+        run: |
+          set -eu
+          python3 ../play/check-preview.py app/build/outputs/bundle/release/app-release.aab
+      - name: Run release lint and unit tests
+        working-directory: android
+        run: bash gradlew --no-daemon -PexperimentalLanguageModel=false -PplayCheckout=false :app:lintRelease :app:testReleaseUnitTest
