@@ -174,3 +174,15 @@ android.sourceSets.getByName("main").assets.srcDir(voiceAssets)
 tasks.configureEach {
     if (name.startsWith("merge") && name.endsWith("Assets")) dependsOn(prepareVoiceModel)
 }
+
+// Keep the in-app policy and the web copy byte-for-byte identical.
+val privacyAssets = layout.buildDirectory.dir("generated/privacyAssets")
+val preparePrivacyPolicy by tasks.registering(Copy::class) {
+    from(rootProject.file("../play/privacy.html"))
+    into(privacyAssets)
+    rename { "mirage_privacy.html" }
+}
+android.sourceSets.getByName("main").assets.srcDir(privacyAssets)
+tasks.configureEach {
+    if (name.startsWith("merge") && name.endsWith("Assets")) dependsOn(preparePrivacyPolicy)
+}

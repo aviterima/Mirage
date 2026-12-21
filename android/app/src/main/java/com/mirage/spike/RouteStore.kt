@@ -18,6 +18,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.mirage.spike.engine.ApiConfig
 
+internal fun testRequestLabel(balance: Int): String = when {
+    balance < 0 -> "Your test allowance appears after the first online request."
+    balance == 1 -> "1 test request left"
+    else -> "$balance test requests left"
+}
+
 private tailrec fun Context.checkoutActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.checkoutActivity()
@@ -64,19 +70,26 @@ internal fun RouteOffers(
     Column(Modifier.fillMaxWidth().navigationBarsPadding().verticalScroll(rememberScrollState())
         .padding(start = 20.dp, end = 20.dp, bottom = 24.dp).testTag("routeStore"),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Route packs & voice", style = MaterialTheme.typography.headlineSmall)
+        Text(if (enabled) "Route packs & voice" else "Free test & voice", style = MaterialTheme.typography.headlineSmall)
         if (enabled && balance >= 0) {
             Text(if (balance == 1) "1 route credit left" else "$balance route credits left",
                 color = colors.primary, fontWeight = FontWeight.Bold, modifier = Modifier.testTag("routeBalance"))
         }
-        Text("Pay once per pack. No subscription or automatic refills.", fontWeight = FontWeight.SemiBold)
-        Text("One credit covers one successful online route leg, from one stop to the next. Home to a café and back uses two. Distance and time do not change the cost.")
-        Text("The first successful calculation uses a credit even if you only preview it. One identical request within 30 minutes is included. Changed or later routes can cost credits. Pausing and failed calculations use no credits.",
-            style = MaterialTheme.typography.bodyMedium)
         if (!enabled) {
-            Text("Preview only. Purchases are off and your current trip is unchanged.",
+            Text("Purchases are disabled. You can test Mirage without payment.",
                 color = colors.primary, modifier = Modifier.testTag("storePreview"))
+            if (BuildConfig.MIRAGE_API_BASE.isNotBlank()) {
+                Text(testRequestLabel(balance), fontWeight = FontWeight.SemiBold, modifier = Modifier.testTag("routeBalance"))
+                Text("Each online place search, address lookup or directions request through Mirage uses one test request. Previews, repeats and failed attempts can count. One trip may use several requests.")
+                Text("Use Search to look up a place. Typing, choosing a saved place or dropping a pin uses no online search. If your allowance runs out, try Place mode with a pin.")
+            }
+            Text("Example packs only", style = MaterialTheme.typography.titleMedium)
+            Text("These examples do not affect your test allowance and cannot be purchased.")
         } else {
+            Text("Pay once per pack. No subscription or automatic refills.", fontWeight = FontWeight.SemiBold)
+            Text("One credit covers one successful online route leg, from one stop to the next. Home to a café and back uses two. Distance and time do not change the cost.")
+            Text("The first successful calculation uses a credit even if you only preview it. One identical request within 30 minutes is included. Changed or later routes can cost credits. Pausing and failed calculations use no credits.",
+                style = MaterialTheme.typography.bodyMedium)
             Text("Test packs are tied to this installation. Use the Search key for online places while you have credits. Saved places and pins need no online search. Searches and route attempts have limits, including retries.",
                 style = MaterialTheme.typography.bodyMedium)
             state.message?.let { Text(it, modifier = Modifier.testTag("storeStatus"), color = colors.primary) }
@@ -85,7 +98,7 @@ internal fun RouteOffers(
             }
         }
         var example by remember { mutableStateOf(false) }
-        OutlinedButton(onClick = { example = !example }, modifier = Modifier.testTag("storeExample")) {
+        if (enabled) OutlinedButton(onClick = { example = !example }, modifier = Modifier.testTag("storeExample")) {
             Text(if (example) "Hide example" else "How many credits would I use?")
         }
         if (example) {
@@ -101,7 +114,7 @@ internal fun RouteOffers(
                 colors = CardDefaults.cardColors(containerColor =
                     if (legs == 10) colors.primaryContainer else colors.surfaceVariant)) {
                 Column(Modifier.fillMaxWidth().padding(15.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("$legs route credits", style = MaterialTheme.typography.titleMedium)
+                    Text(if (enabled) "$legs route credits" else "Example · $legs route credits", style = MaterialTheme.typography.titleMedium)
                     Text("Up to ${legs / 2} round trips with one stop each.", style = MaterialTheme.typography.bodyMedium)
                     if (enabled) Text("Includes ${legs / 2} place searches, $legs address lookups and up to ${5 * legs / 2} route attempts.",
                         style = MaterialTheme.typography.bodySmall)
@@ -121,8 +134,7 @@ internal fun RouteOffers(
         Text("On-device voice", style = MaterialTheme.typography.titleLarge)
         Text("Included • Dictate places and edit the text before searching.")
         Text("Conversational planning", style = MaterialTheme.typography.titleMedium)
-        Text("Planned one-time upgrade for compatible phones. After a separate download, describe a trip in one request, such as “Drive to the café, stay 20 minutes, then go home.”")
-        Text("Route credits are separate. This upgrade is not available to buy yet.",
+        Text("Conversational planning is unavailable in this build.",
             color = colors.primary, modifier = Modifier.testTag("assistantUnavailable"))
         OutlinedButton(onClick = close, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("closeStore")) {
             Text("Back to trip")

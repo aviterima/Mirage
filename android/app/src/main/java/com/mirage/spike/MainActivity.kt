@@ -3,7 +3,6 @@ package com.mirage.spike
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
@@ -52,7 +51,7 @@ class MainActivity : ComponentActivity() {
                         onStartService = ::startMockService,
                         onStopService = ::stopMockService,
                         onOpenDevSettings = ::openDeveloperSettings,
-                        onRequestBattery = ::requestIgnoreBatteryOptimizations,
+                        onRequestBattery = ::openBatterySettings,
                         setupChecks = ::setupChecks,
                     )
                 }
@@ -65,8 +64,9 @@ class MainActivity : ComponentActivity() {
         dispatchCommand(intent)
     }
 
-    /** `adb shell am start -n com.mirage.app/.MainActivity --es cmd <command> --es token <token> [--es key value ...]` */
+    /** Debug-only ADB entry point. A Play build ignores all command extras. */
     private fun dispatchCommand(intent: Intent?) {
+        if (!BuildConfig.DEBUG) return
         val cmd = intent?.getStringExtra("cmd") ?: return
         val args = mutableMapOf("cmd" to cmd)
         intent.extras?.keySet()?.forEach { k -> intent.extras?.get(k)?.let { args[k] = it.toString() } }
@@ -87,13 +87,8 @@ class MainActivity : ComponentActivity() {
         runCatching { startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
     }
 
-    @Suppress("BatteryLife")
-    private fun requestIgnoreBatteryOptimizations() {
-        runCatching {
-            startActivity(
-                Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
-            )
-        }
+    private fun openBatterySettings() {
+        runCatching { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
     }
 
     /** Live state of the one-time setup, so the Setup dialog can show ✓ / ✗ per step. */
@@ -123,27 +118,21 @@ private fun AppRoot(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { hasLocPerm = fineGranted() }
 
-    var explainLocation by rememberSaveable { mutableStateOf(!hasLocPerm) }
+    var explainLocation by rememberSaveable { mutableStateOf(false) }
     if (explainLocation && !hasLocPerm) {
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { explainLocation = false },
-            title = { androidx.compose.material3.Text("How Mirage uses location") },
-            text = { androidx.compose.material3.Text(
-                "Mirage uses precise location to show your real position, start trips and record a real journey you choose. Recording can continue when the screen is off until you stop it. " +
-                "Online searches and routes may send locations and search terms to Mirage and its map services. Simulated positions can affect other apps on this phone. " +
-                "You can skip this request or stop a session using its notification."
-            ) },
-            confirmButton = {
-                androidx.compose.material3.TextButton(onClick = {
-                    explainLocation = false
-                    permissionLauncher.launch(neededPermissions())
-                }) { androidx.compose.material3.Text("Continue") }
+        PermissionExplanation(
+            title = "How Mirage uses location",
+            message = "Mirage uses precise location to show your position and start trips. If you record a real journey, Mirage saves your location on this device even when the screen is off until you tap Stop and save.\n\n" +
+                "Online routes and searches can send locations and search terms to ErikaAI and map providers. During simulation, other apps may receive simulated positions until you tap Stop.\n\n" +
+                "You can skip this and plan with map pins.",
+            onContinue = {
+                explainLocation = false
+                permissionLauncher.launch(arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION,
+                ))
             },
-            dismissButton = {
-                androidx.compose.material3.TextButton(onClick = { explainLocation = false }) {
-                    androidx.compose.material3.Text("Skip for now")
-                }
-            }
+            onSkip = { explainLocation = false },
         )
     }
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -158,19 +147,8 @@ private fun AppRoot(
         onStopService = onStopService,
         onOpenDevSettings = onOpenDevSettings,
         onRequestBattery = onRequestBattery,
-        onRequestPermissions = { if (hasLocPerm) permissionLauncher.launch(neededPermissions()) else explainLocation = true },
+        onRequestPermissions = { if (!hasLocPerm) explainLocation = true },
         setupChecks = setupChecks,
         hasLocPerm = hasLocPerm,
     )
-}
-
-private fun neededPermissions(): Array<String> {
-    val perms = mutableListOf(
-        Manifest.permission.ACCESS_FINE_LOCATION,
-        Manifest.permission.ACCESS_COARSE_LOCATION,
-    )
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        perms.add(Manifest.permission.POST_NOTIFICATIONS)
-    }
-    return perms.toTypedArray()
 }

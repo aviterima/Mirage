@@ -241,10 +241,11 @@ fun MapScreen(
     var follow by remember { mutableStateOf(true) }
     val live = status.running && !planning
     var showSetup by remember { mutableStateOf(false) }
+    var showPrivacy by rememberSaveable { mutableStateOf(false) }
     var showStore by rememberSaveable { mutableStateOf(false) }
     val store = rememberRouteStore(vm.api)
     val routeBalance by CreditsState.credits.collectAsState()
-    val storeLabel = if (BuildConfig.PLAY_CHECKOUT) MirageCatalog.balanceLabel(routeBalance) else "Route packs & voice"
+    val storeLabel = if (BuildConfig.PLAY_CHECKOUT) MirageCatalog.balanceLabel(routeBalance) else "Free test & voice"
     var showAudit by rememberSaveable { mutableStateOf(false) }
     var showSaved by remember { mutableStateOf(false) }
     var plannerPinPick by remember { mutableStateOf<String?>(null) }
@@ -271,6 +272,7 @@ fun MapScreen(
     var plannerEntryGeneration by remember { mutableStateOf(vm.draftGeneration) }
     val plannerLifecycle = androidx.compose.ui.platform.LocalLifecycleOwner.current.lifecycle
     var requestedSpeech by remember { mutableStateOf<Long?>(null) }
+    var pendingDictation by remember { mutableStateOf<Field?>(null) }
     val launchDictation: (Long) -> Unit = { id ->
         if (PlannerSpeech.isActive(id)) runCatching {
             ContextCompat.startForegroundService(context, Intent(context, VoiceService::class.java)
@@ -311,12 +313,27 @@ fun MapScreen(
         plannerLifecycle.addObserver(observer)
         onDispose { plannerLifecycle.removeObserver(observer); preserveEditing() }
     }
-    val beginDictation: (Field) -> Unit = { field ->
+    val requestDictation: (Field) -> Unit = { field ->
         keyboard?.hide(); focus.clearFocus()
         vm.clearSuggestions(); vm.activeField = field
         val id = PlannerSpeech.begin(field, plannerEntryPrefixes[field].orEmpty())
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) launchDictation(id)
         else { requestedSpeech = id; microphonePermission.launch(Manifest.permission.RECORD_AUDIO) }
+    }
+    val beginDictation: (Field) -> Unit = { field ->
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            requestDictation(field)
+        } else {
+            pendingDictation = field
+        }
+    }
+    pendingDictation?.let { field ->
+        PermissionExplanation(
+            title = "Use the microphone?",
+            message = "Mirage turns speech into text on this device. A search or route can send those words to ErikaAI and map providers. Tap Done speaking to finish, or skip and type instead.",
+            onContinue = { pendingDictation = null; requestDictation(field) },
+            onSkip = { pendingDictation = null },
+        )
     }
     val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     // Saved plans and the user's own key live on the device.
@@ -339,7 +356,7 @@ fun MapScreen(
         vm.configureApi(ApiConfig(BuildConfig.MIRAGE_API_BASE, keyStore.userKey.ifBlank { BuildConfig.MAPS_API_KEY }, keyStore.installId))
     }
     // Automation: commands arrive from adb via MainActivity → CommandBus.
-    LaunchedEffect(Unit) {
+    if (BuildConfig.DEBUG) LaunchedEffect(Unit) {
         vm.automationToken = keyStore.installId.take(8)
         CommandBus.commands.collect { args -> vm.runCommand(args["cmd"] ?: "", args, onStartService, onStopService) }
     }
@@ -405,7 +422,7 @@ fun MapScreen(
                 }
             }
         } else if (explicit) {
-            vm.error = "Location permission is needed — tap ⚙ to grant it"
+            onRequestPermissions()
         }
     }
     // On first load (and once permission is granted), start from where the phone really is.
@@ -775,7 +792,7 @@ fun MapScreen(
                 if (real == null) vm.error = "Real location unknown — it is captured before a simulation starts"
                 else applyLocation(real)
             } else if (!hasLocPerm) {
-                vm.error = "Location permission is needed — tap ⚙ to grant it"
+                onRequestPermissions()
             } else {
                 val request = locationRequest
                 val before = vm.capturePlanner()
@@ -1215,6 +1232,8 @@ fun MapScreen(
         Column(Modifier.fillMaxWidth().heightIn(max = maxSheet * 1.6f).verticalScroll(rememberScrollState()).padding(16.dp)) {
             Text("Trip settings", style = MaterialTheme.typography.titleLarge)
             TextButton(onClick = openStore, modifier = Modifier.testTag("plannerStore")) { Text(storeLabel) }
+            TextButton(onClick = { showPlannerSettings = false; showPrivacy = true },
+                modifier = Modifier.testTag("plannerPrivacy")) { Text("Privacy policy") }
             val target=if(vm.planMode==PlanMode.ITINERARY)vm.stops.lastOrNull() else null
             target?.let {Text("Arrival settings for ${it.name}")}
             ArrivalActivityPicker(target?.arrivalActivity ?: vm.arrivalActivity) {
@@ -1327,8 +1346,19 @@ fun MapScreen(
         )
     }
     if (showStore) RouteStoreSheet(store, routeBalance) { showStore = false }
+    if (showPrivacy) MiragePrivacyDialog { showPrivacy = false }
     if (showSetup) {
-        val checks = remember { setupChecks() }
+        var checks by remember(hasLocPerm) { mutableStateOf(setupChecks()) }
+        androidx.compose.runtime.DisposableEffect(plannerLifecycle, hasLocPerm) {
+            val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) checks = setupChecks()
+            }
+            plannerLifecycle.addObserver(observer)
+            onDispose { plannerLifecycle.removeObserver(observer) }
+        }
+        val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+            checks = setupChecks()
+        }
         SetupDialog(
             vm = vm,
             status = status,
@@ -1342,6 +1372,15 @@ fun MapScreen(
             onCarHelp = { showSetup = false; focus.clearFocus(); keyboard?.hide(); showCarHelp = true },
             onDev = onOpenDevSettings,
             onPerms = onRequestPermissions,
+            onNotifications = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+                } else {
+                    context.startActivity(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName))
+                }
+            },
+            onPrivacy = { showSetup = false; showPrivacy = true },
             onBattery = onRequestBattery,
             onDiagnostics = { showSetup = false; focus.clearFocus(); keyboard?.hide(); showAudit = true },
         )
@@ -1642,7 +1681,7 @@ private fun Controls(
 
     // Notices
     if (!vm.hasKey) {
-        Text("Search and routing need a Google Maps key — tap ⚙ to paste yours and test it. Place mode works without one.", fontSize = 12.sp, color = AMBER)
+        Text("Online search and routing are unavailable. Drop a pin to try Place mode.", fontSize = 12.sp, color = AMBER)
     }
     if (mockBlocked) {
         Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = RED.copy(alpha = 0.08f))) {
@@ -1732,6 +1771,8 @@ private fun SetupDialog(
     onDismiss: () -> Unit,
     onDev: () -> Unit,
     onPerms: () -> Unit,
+    onNotifications: () -> Unit,
+    onPrivacy: () -> Unit,
     onBattery: () -> Unit,
     onCarHelp: () -> Unit,
     onDiagnostics: () -> Unit,
@@ -1747,9 +1788,13 @@ private fun SetupDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 OutlinedButton(onClick = onStore, modifier = Modifier.fillMaxWidth().testTag("setupStore")) { Text(storeLabel) }
+                if (!BuildConfig.PLAY_CHECKOUT) {
+                    Text("Free test · Purchases are disabled. No payment is required.", fontSize = 13.sp)
+                }
+                TextButton(onClick = onPrivacy, modifier = Modifier.testTag("setupPrivacy")) { Text("Privacy policy") }
                 TextButton(onClick = onDiagnostics, modifier = Modifier.testTag("setupDiagnostics")) { Text("Interaction audit") }
                 TextButton(onClick = onCarHelp, modifier = Modifier.testTag("setupCarHelp")) { Text("Android Auto & Wi-Fi") }
-                Text("One-time device setup. Each step shows its current state.", fontSize = 12.sp, color = MUTED)
+                Text("When you start a simulation, other apps may receive the simulated location. Tap Stop to end it. Stop and save any recording separately. Clear Mirage in Developer options and check your real position before navigating.", fontSize = 13.sp)
                 SetupRow(
                     ok = status.mockAppSelected, title = "Mock-location app",
                     detail = if (status.mockAppSelected) "Mirage is selected" else "Developer options → Select mock location app → Mirage (verified on first Start)",
@@ -1762,13 +1807,13 @@ private fun SetupDialog(
                 )
                 SetupRow(
                     ok = checks.notifications, title = "Notifications",
-                    detail = if (checks.notifications) "Enabled" else "Needed for the persistent status and its Stop button",
-                    action = "Grant", onAction = onPerms,
+                    detail = if (checks.notifications) "Enabled" else "Optional. Show ongoing activity and a Stop button while using other apps.",
+                    action = "Grant", onAction = onNotifications,
                 )
                 SetupRow(
                     ok = checks.battery, title = "Battery optimization",
-                    detail = if (checks.battery) "Ignored — the simulation can run all day" else "Allow so the simulation survives Doze",
-                    action = "Allow", onAction = onBattery,
+                    detail = if (checks.battery) "Unrestricted" else "Optional. Review if the device pauses a trip when the screen is off.",
+                    action = "Review", onAction = onBattery,
                 )
                 HorizontalDivider()
                 Text("Google Maps access", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
@@ -1776,10 +1821,10 @@ private fun SetupDialog(
                 if (vm.api.mode == ApiConfig.Mode.HOSTED) {
                     Text(
                         if (BuildConfig.PLAY_CHECKOUT) "Online routing · Use Search to look up places" else
-                            "Mirage hosted · " + (if (credits >= 0) "$credits credits left" else "credits shown after the first search"),
+                            "Use Search to look up places. " + testRequestLabel(credits),
                         fontSize = 12.sp, color = GREEN,
                     )
-                } else {
+                } else if (BuildConfig.DEBUG) {
                     var keyText by remember { mutableStateOf(initialKey) }
                     Text(
                         if (hasKey) "Key configured ✓ — tap Test to verify every API" else "No key yet — paste one below, then Save & test",
@@ -1798,17 +1843,21 @@ private fun SetupDialog(
                     if (vm.keyTesting) BusyRow("Testing every API…")
                     vm.keyTest?.forEach { c -> SetupRow(ok = c.ok, title = c.api, detail = c.detail, action = "", onAction = {}) }
                     Text(
-                        "Get a key at console.cloud.google.com → APIs & Services → Credentials. Enable Directions API, Geocoding API and Places API (New). Leave Application restrictions at None.",
+                        "For development only. Use a restricted test key. Never paste production credentials.",
+                        fontSize = 11.sp, color = MUTED,
+                    )
+                } else {
+                    Text(if (hasKey) "Online search and routing configured" else "Online search and routing unavailable")
+                }
+                if (BuildConfig.DEBUG) {
+                    HorizontalDivider()
+                    Text("Automation (adb)", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Token: ${vm.automationToken}", fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+                    Text(
+                        "adb shell am start -n ${BuildConfig.APPLICATION_ID}/com.mirage.spike.MainActivity --es cmd pause --es token ${vm.automationToken}\nCommands: pause, resume, skip, stop, timescale, speed_over, signal, drop, place, route, plan — see README.",
                         fontSize = 11.sp, color = MUTED,
                     )
                 }
-                HorizontalDivider()
-                Text("Automation (adb)", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                Text("Token: ${vm.automationToken}", fontSize = 12.sp, fontFamily = FontFamily.Monospace)
-                Text(
-                    "adb shell am start -n com.mirage.app/com.mirage.spike.MainActivity --es cmd pause --es token ${vm.automationToken}\nCommands: pause, resume, skip, stop, timescale, speed_over, signal, drop, place, route, plan — see README.",
-                    fontSize = 11.sp, color = MUTED,
-                )
                 Text("Mirage ${BuildConfig.VERSION_NAME}", fontSize = 11.sp, color = MUTED)
             }
         },

@@ -514,8 +514,8 @@ class MirageViewModel(
                 AuditDetails(source = AuditSource.SAVED_PLACE, localMatches = savedPlaceSuggestions.size))
         }
         lastLocalAudit = localAudit.takeIf { q.isNotEmpty() }
-        // In the metered pilot, keep typed suggestions local until the user submits.
-        if (q.length < 2 || !hasKey || (BuildConfig.PLAY_CHECKOUT && debounce)) return
+        // The free gateway also meters requests. Match saved places locally until Search.
+        if (q.length < 2 || !hasKey || (api.mode == ApiConfig.Mode.HOSTED && debounce)) return
         val serial = searchSerial
         val field = activeField
         suggestBusy = true
