@@ -89,10 +89,15 @@ capture() {
     if [[ -f "$work/$name-video.log" ]]; then tail -n 6 "$work/$name-video.log"; fi
     return 1
   fi
-  adb pull "$remote.mp4" "$work/$name.mp4" >/dev/null || return 1
+  adb pull "$remote.mp4" "$work/$name-original.mp4" >/dev/null || return 1
+  # Android screenrecord may mux auxiliary timestamp/data streams. Keep just the
+  # original video frames without re-encoding, audio or identifying metadata.
+  ffmpeg -v error -nostdin -i "$work/$name-original.mp4" -map 0:v:0 -c:v copy \
+    -map_metadata -1 -an -sn -dn -movflags +faststart "$work/$name.mp4" || return 1
   local streams seconds
   streams="$(ffprobe -v error -show_entries stream=codec_type -of csv=p=0 "$work/$name.mp4")" || return 1
   seconds="$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$work/$name.mp4")" || return 1
+  echo "$name validated streams: $streams, seconds: $seconds"
   [[ "$streams" == video ]] && awk -v n="$seconds" 'BEGIN {exit !(n >= 8 && n < 145)}' || return 1
   mv "$work/$name.mp4" "review-evidence/$name.mp4" || return 1
 }
