@@ -1,4 +1,4 @@
-name: Verify Places restriction response
+name: Private Android preview bundle
 on:
   push:
     branches: ["codex/mirage-play-store-0200"]
@@ -53,7 +53,7 @@ jobs:
         run: |
           test "$DEDICATED" = true || { echo 'Set a distinct Play key before running the private build.'; exit 1; }
           python3 -B -m unittest discover -s play -p 'test_*.py'
-      - name: Classify the unapproved Places response without logging Google data
+      - name: Check the pasted credential and require Android restrictions
         env:
           PLAY_INPUT: ${{ secrets.MIRAGE_PLAY_MAPS_API_KEY }}
           OLD_INPUT: ${{ secrets.MAPS_API_KEY }}
@@ -80,21 +80,66 @@ jobs:
               print("::add-mask::" + key, flush=True)
               print("Pasted formatting removed for this run only.")
           os.environ["MIRAGE_PLAY_MAPS_API_KEY"] = key
-          # Read only the HTTP result and a fixed set of redacted diagnostic flags.
-          import runpy
-          tools = runpy.run_path("play/check-maps-access.py")
-          try:
-              code, data = tools["request"]("places", key, False)
-              err = data.get("error", {})
-              msg = str(err.get("message", "")).lower()
-              details = err.get("details", [])
-              reasons = set(d.get("reason") for d in details if isinstance(d, dict))
-          except Exception:
-              sys.exit("Places diagnostic transport error")
-          categories = [r for r in reasons if isinstance(r,str) and re.fullmatch(
-              r"(?:API_KEY|CLIENT|SERVICE|CONSUMER|ACCESS|PROJECT|CREDENTIAL|BILLING|RESOURCE|LOCATION|IP|PERMISSION|REQUEST|AUTH|RATE|USER|ORG|SECURITY|IAM|QUOTA|UNAUTHENTICATED|RESOURCE|GCP)_[A-Z_]{2,65}", r)]
-          print("Diagnostic HTTP", code, "PERMISSION_DENIED", err.get("status") == "PERMISSION_DENIED",
-                "Reason codes", sorted(categories),
-                "ErrorInfo", any(d.get("@type","").endswith("google.rpc.ErrorInfo") for d in details),
-                "categories", [w for w in ("referer","referrer","credential","forbidden","denied","api key","has not been used","quota","not allowed","invalid","not permitted","authorization","service","permission","application","certificate","project","identity","billing","caller","disabled","unauthenticated") if w in msg])
+          rc = subprocess.call([sys.executable,"-B","play/check-maps-access.py","--private-live-check"])
+          if rc:
+              sys.exit(rc)
+          with open(os.environ["GITHUB_ENV"],"a") as stream:
+              print("MIRAGE_PLAY_MAPS_API_KEY=" + key, file=stream)
           PYTHON
+      - name: Build the free Mirage 49 preview using the Play credential
+        working-directory: android
+        env:
+          MIRAGE_API_BASE: ""
+        run: |
+          set -eu
+          test -n "$MIRAGE_PLAY_MAPS_API_KEY"
+          test ! -e local.properties
+          bash gradlew --no-daemon -PexperimentalLanguageModel=false -PplayCheckout=false :app:bundleRelease
+      - name: Validate and seal the app bundle for private signing
+        env:
+          MIRAGE_API_BASE: ""
+        working-directory: android
+        run: |
+          set -eu
+          umask 077
+          bundle=app/build/outputs/bundle/release/app-release.aab
+          python3 ../play/check-preview.py "$bundle"
+          config=app/build/generated/source/buildConfig/release/com/mirage/spike/BuildConfig.java
+          grep -Fq 'String MIRAGE_API_BASE = "";' "$config"
+          grep -Eq 'String MAPS_API_KEY = "[^"]+";' "$config"
+          # Only the encrypted artifact leaves the runner. Never upload an APK, key,
+          # local.properties, Gradle cache or generated BuildConfig in this job.
+          echo "MIRAGE_PLAY_MAPS_API_KEY=" >> "$GITHUB_ENV"
+          mkdir "$RUNNER_TEMP/sealed"
+          openssl cms -encrypt -binary -aes-256-gcm -in "$bundle" -outform DER \
+            -out "$RUNNER_TEMP/preview.cms" "$RUNNER_TEMP/recipient.pem"
+          split -b 24M -d "$RUNNER_TEMP/preview.cms" "$RUNNER_TEMP/sealed/preview.cms."
+          test "$(find "$RUNNER_TEMP/sealed" -type f | wc -l)" -eq 4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mirage-encrypted-preview-00
+          path: ${{ runner.temp }}/sealed/preview.cms.00
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mirage-encrypted-preview-01
+          path: ${{ runner.temp }}/sealed/preview.cms.01
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mirage-encrypted-preview-02
+          path: ${{ runner.temp }}/sealed/preview.cms.02
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mirage-encrypted-preview-03
+          path: ${{ runner.temp }}/sealed/preview.cms.03
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error

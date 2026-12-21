@@ -78,6 +78,35 @@ class AccessTest(unittest.TestCase):
                 self.assertEqual(headers.get(name), expected)
         self.assertRegex(check.IDENTITY["X-Android-Cert"], "^[A-F0-9]{40}$")
 
+    def test_places_general_denial_needs_both_matching_controls(self):
+        yes = (200, {"places": [{"id": "fixture"}]})
+        no = (403, {"error": {"status": "PERMISSION_DENIED", "details": [
+            {"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "ACCESS_DENIED"}]}})
+        with patch.object(check, "SERVICES", ("places",)):
+            with patch.object(check, "request", side_effect=[yes, no, yes]) as send:
+                self.assertEqual(self.run_check(), 0)
+                self.assertEqual([c.args for c in send.call_args_list],
+                                 [("places", FAKE, flag) for flag in (True, False, True)])
+            for control in [no, (429, {}), (200, {}), TimeoutError(FAKE)]:
+                with patch.object(check, "request", side_effect=[yes, no, control]):
+                    self.assertEqual(self.run_check(), 1)
+            with patch.object(check, "request", side_effect=[no]) as send:
+                self.assertEqual(self.run_check(), 1)
+                self.assertEqual(send.call_count, 1)
+
+    def test_places_other_failures_and_unrestricted_keys_still_block_signing(self):
+        yes = (200, {"places": [{"id": "fixture"}]})
+        with patch.object(check, "SERVICES", ("places",)):
+            for reason in ("BILLING_DISABLED", "API_KEY_INVALID", "QUOTA_EXCEEDED", "SERVICE_DISABLED", None):
+                error = (403, {"error": {"status": "PERMISSION_DENIED", "details": [
+                    {"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": reason}]}})
+                with patch.object(check, "request", side_effect=[yes, error, yes]) as send:
+                    self.assertEqual(self.run_check(), 1)
+                    self.assertEqual(send.call_count, 2)
+            for other in [yes, (403, {}), (200, {}), (401, {}), (429, {})]:
+                with patch.object(check, "request", side_effect=[yes, other, yes]):
+                    self.assertEqual(self.run_check(), 1)
+
     def test_unrestricted_and_unrelated_errors_do_not_pass(self):
         for result in [OK, (403, {}), (429, {}), (200, {"status": "REQUEST_DENIED"}),
                        (200, {"status": "OVER_QUERY_LIMIT"}), (403, {"error": {

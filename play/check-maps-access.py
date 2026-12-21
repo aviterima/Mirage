@@ -1,7 +1,7 @@
 """Optional direct-API check for the Mirage Play preview.
 
 Only run on an authorized private machine, with the dedicated restricted key
-in MIRAGE_PLAY_MAPS_API_KEY. Up to six Google requests may incur charges.
+in MIRAGE_PLAY_MAPS_API_KEY. Up to seven Google requests may incur charges.
 No redirects, retries, device locations, response logs or credentials in output.
 This checks for rejection of a mismatched package. It cannot attest a real installation,
 validate Maps SDK tiles, or prove resistance to impersonated headers.
@@ -74,6 +74,19 @@ def identity_denied(service, code, data):
     return False
 
 
+def places_access_denied(code, data):
+    # Places can use google.rpc.ErrorInfo ACCESS_DENIED instead of a
+    # package-specific reason. This response alone never passes the check.
+    if code != 403 or not isinstance(data, dict):
+        return False
+    error = data.get("error")
+    if not isinstance(error, dict) or error.get("status") != "PERMISSION_DENIED":
+        return False
+    reasons = [item.get("reason") for item in error.get("details", [])
+               if isinstance(item, dict) and item.get("@type") == "type.googleapis.com/google.rpc.ErrorInfo"]
+    return reasons == ["ACCESS_DENIED"]
+
+
 def main(args):
     if args != ["--private-live-check"]:
         print("No requests made. Only use --private-live-check on an authorized private runner.")
@@ -88,6 +101,15 @@ def main(args):
                 print(service, "failed the Play identity check. Check access and quotas privately.")
                 return 1
             result = request(service, key, False)
+            if service == "places" and places_access_denied(*result):
+                # Same key, host, certificate, request and query. Change ONLY
+                # the package back to the Play app. Guard against a service
+                # failure, bad key or account suspension during the test.
+                if not accepted(service, *request(service, key, True)):
+                    print("places failed the final Play control. Hold distribution.")
+                    return 1
+                print("places accepted Play, denied the other package and accepted Play again.")
+                continue
             if not identity_denied(service, *result):
                 print(service, "accepted a request for a different package. Hold distribution." if accepted(service, *result)
                       else "did not confirm an Android identity restriction. Hold distribution.")

@@ -20,7 +20,7 @@ case "${MIRAGE_DIRECT_PREVIEW-0}" in
     }
     export MIRAGE_API_BASE=""
     [[ "${MIRAGE_VERIFY_DIRECT_ACCESS:-}" == "1" ]] || {
-      echo "Direct signing requires MIRAGE_VERIFY_DIRECT_ACCESS=1 for up to six live Maps requests. Verify quota first." >&2
+      echo "Direct signing requires MIRAGE_VERIFY_DIRECT_ACCESS=1 for up to seven live Maps requests. Verify quota first." >&2
       exit 1
     }
     ;;
