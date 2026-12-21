@@ -16,6 +16,14 @@ for expected in ('APPLICATION_ID = "com.erikaai.mirage";', 'VERSION_NAME = "0.20
                  'VERSION_CODE = 48;', 'PLAY_CHECKOUT = false;', 'EXPERIMENTAL_LANGUAGE_MODEL = false;'):
     require(expected in config, f'Missing expected flag: {expected}')
 with ZipFile(bundle) as archive:
+    manifest = archive.read('base/manifest/AndroidManifest.xml')
+    for forbidden in [b'com.google.android.gms.permission.AD_ID', b'android.permission.ACCESS_BACKGROUND_LOCATION',
+                      b'android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS']:
+        require(forbidden not in manifest, 'Unexpected permission: ' + forbidden.decode())
+    for required in [b'com.erikaai.mirage', b'android.permission.FOREGROUND_SERVICE_LOCATION',
+                     b'android.permission.FOREGROUND_SERVICE_MICROPHONE']:
+        require(required in manifest, 'Missing release manifest entry: ' + required.decode())
+    print('Verified package, foreground service declarations and excluded permissions')
     require(archive.testzip() is None, 'Corrupt ZIP entry')
     require(archive.getinfo('base/assets/model-en-us/am/final.mdl').file_size > 0, 'Missing voice model')
     require(archive.read('base/assets/mirage_privacy.html') == (root / 'play/privacy.html').read_bytes(),

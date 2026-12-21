@@ -29,6 +29,7 @@ bash ./gradlew --no-daemon -PplayCheckout=false -PexperimentalLanguageModel=fals
   :app:testDebugUnitTest :app:lintRelease :app:bundleRelease
 input="$output/app-release.aab"
 [[ -s "$input" ]] || { echo "Missing release bundle." >&2; exit 1; }
+python3 ../play/check-preview.py "$input"
 work="$(mktemp -d "$output/sign.XXXXXXXX")"
 trap 'rm -f "$work/pilot.aab"; rmdir "$work"' EXIT
 jarsigner -keystore "$MIRAGE_UPLOAD_KEYSTORE" -signedjar "$work/pilot.aab" "$input" "$MIRAGE_UPLOAD_ALIAS"

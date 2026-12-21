@@ -49,3 +49,42 @@ jobs:
       - name: Run release lint and unit tests
         working-directory: android
         run: bash gradlew --no-daemon -PexperimentalLanguageModel=false -PplayCheckout=false :app:lintRelease :app:testReleaseUnitTest
+      # Downloadable only as a credential-free validation sample for offline signing checks.
+      # The production build uses play/assemble-preview.sh on a private release machine.
+      - name: Check validation build isolation before exporting sample
+        working-directory: android
+        run: |
+          set -eu
+          config=app/build/generated/source/buildConfig/release/com/mirage/spike/BuildConfig.java
+          grep -Fq 'String MAPS_API_KEY = "";' "$config"
+          grep -Fq 'String MIRAGE_API_BASE = "";' "$config"
+          mkdir -p "$RUNNER_TEMP/rehearsal"
+          split -b 24M -d app/build/outputs/bundle/release/app-release.aab "$RUNNER_TEMP/rehearsal/validation-only.aab.part-"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-no-maps-validation-only-00
+          path: ${{ runner.temp }}/rehearsal/validation-only.aab.part-00
+          retention-days: 2
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-no-maps-validation-only-01
+          path: ${{ runner.temp }}/rehearsal/validation-only.aab.part-01
+          retention-days: 2
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-no-maps-validation-only-02
+          path: ${{ runner.temp }}/rehearsal/validation-only.aab.part-02
+          retention-days: 2
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-no-maps-validation-only-03
+          path: ${{ runner.temp }}/rehearsal/validation-only.aab.part-03
+          retention-days: 2
+          compression-level: 0
+          if-no-files-found: error
